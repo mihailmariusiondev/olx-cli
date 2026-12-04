@@ -1,0 +1,2 @@
+# Success cache lifetime in seconds. Zero disables reuse.
+OLX_MAX_AGE=3600

@@ -1,0 +1,174 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "search": {
+      "type": "object",
+      "required": ["listing", "categories"],
+      "properties": {
+        "listing": {
+          "type": "object",
+          "required": ["listing", "friendlyLinks"],
+          "properties": {
+            "listing": {
+              "type": "object",
+              "required": ["categoryId", "pageNumber", "totalPages", "totalElements", "visibleElements", "ads"],
+              "properties": {
+                "categoryId": {"type": "integer"},
+                "pageNumber": {"type": "integer", "minimum": 0},
+                "totalPages": {"type": "integer", "minimum": 0},
+                "totalElements": {"type": "integer", "minimum": 0},
+                "visibleElements": {"type": "integer", "minimum": 0},
+                "ads": {"type": "array", "items": {"$ref": "#/$defs/offer"}}
+              }
+            },
+            "friendlyLinks": {
+              "type": "object",
+              "properties": {
+                "data": {
+                  "type": "object",
+                  "properties": {
+                    "city_id": {"type": ["integer", "null"]},
+                    "region_id": {"type": "integer"}
+                  },
+                  "required": ["region_id"]
+                },
+                "metadata": {
+                  "type": "object",
+                  "properties": {
+                    "names": {
+                      "type": "object",
+                      "properties": {
+                        "location": {
+                          "type": "object",
+                          "properties": {
+                            "region": {
+                              "type": "object",
+                              "properties": {"normalized_name": {"type": "string"}},
+                              "required": ["normalized_name"]
+                            }
+                          },
+                          "required": ["region"]
+                        }
+                      },
+                      "required": ["location"]
+                    }
+                  },
+                  "required": ["names"]
+                }
+              },
+              "required": ["data", "metadata"]
+            }
+          }
+        },
+        "categories": {
+          "type": "object",
+          "required": ["list"],
+          "properties": {"list": {"type": "object"}}
+        }
+      }
+    },
+    "detail": {
+      "type": "object",
+      "required": ["ad", "categories"],
+      "properties": {
+        "ad": {
+          "type": "object",
+          "required": ["ad"],
+          "properties": {"ad": {"$ref": "#/$defs/offer"}}
+        },
+        "categories": {
+          "type": "object",
+          "required": ["list"],
+          "properties": {"list": {"type": "object"}}
+        }
+      }
+    },
+    "offer": {
+      "type": "object",
+      "required": ["id", "url", "title", "category", "params", "photos", "description", "status", "isBusiness", "location", "price", "map", "createdTime", "lastRefreshTime"],
+      "properties": {
+        "id": {"type": "integer"},
+        "url": {"type": "string"},
+        "title": {"type": "string"},
+        "category": {
+          "type": "object",
+          "required": ["id", "type"],
+          "properties": {"id": {"type": "integer"}, "type": {"type": "string"}}
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "value", "normalizedValue"],
+            "properties": {
+              "key": {"type": "string"},
+              "value": {"type": ["string", "number", "boolean"]},
+              "normalizedValue": {"type": ["string", "number", "boolean"]}
+            }
+          }
+        },
+        "photos": {"type": "array", "items": {"type": "string"}},
+        "description": {"type": "string"},
+        "status": {"type": "string"},
+        "isBusiness": {"type": "boolean"},
+        "location": {
+          "type": "object",
+          "properties": {
+            "cityId": {"type": "integer"},
+            "regionId": {"type": "integer"},
+            "cityName": {"type": "string"},
+            "regionName": {"type": "string"},
+            "cityNormalizedName": {"type": ["string", "null"]},
+            "pathName": {"type": "string"},
+            "districtName": {"type": ["string", "null"]},
+            "neighbourhood": {"type": ["string", "null"]},
+            "address": {"type": ["string", "null"]}
+          },
+          "required": ["cityId", "regionId", "cityName", "regionName", "pathName"]
+        },
+        "price": {
+          "type": "object",
+          "properties": {
+            "displayValue": {"type": ["string", "null"]},
+            "regularPrice": {
+              "type": "object",
+              "properties": {
+                "value": {"type": ["number", "string"]},
+                "currencyCode": {"type": "string"},
+                "negotiable": {"type": ["boolean", "null"]}
+              },
+              "required": ["value", "currencyCode"]
+            }
+          },
+          "required": ["regularPrice"]
+        },
+        "map": {
+          "type": "object",
+          "properties": {
+            "lat": {"type": ["number", "string"]},
+            "lon": {"type": ["number", "string"]},
+            "radius": {"type": "number"},
+            "show_detailed": {"type": "boolean"}
+          },
+          "required": ["lat", "lon", "radius", "show_detailed"]
+        },
+        "createdTime": {"type": "string"},
+        "lastRefreshTime": {"type": "string"},
+        "pushupTime": {"type": ["string", "null"]},
+        "validToTime": {"type": ["string", "null"]},
+        "modifiedTime": {"type": ["string", "null"]},
+        "viewsCount": {"type": ["integer", "null"]},
+        "viewCount": {"type": ["integer", "null"]},
+        "user": {
+          "type": ["object", "null"],
+          "properties": {"sellerType": {"type": ["string", "null"]}}
+        },
+        "partner": {
+          "type": ["object", "null"],
+          "properties": {"code": {"type": ["string", "null"]}}
+        },
+        "externalUrl": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

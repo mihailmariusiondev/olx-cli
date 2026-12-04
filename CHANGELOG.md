@@ -1,0 +1,22 @@
+# Changelog
+
+## Unreleased
+
+- Generate the command reference from CLI help and check it in CI.
+
+- Return data with warnings for missing, null, empty or mistyped optional OLX fields by default. Invalid required fields still exit 4 and report the command and field.
+- Validate parsed OLX search and detail responses on every read and report the field path when the response drifts.
+- Add offline and paced live `selftest` with isolated local history.
+- Audited command coverage. All existing commands serve user tasks or provide a read-only escape hatch.
+
+- `search --sort price-asc|price-desc|newest` (OLX's own `search[order]`) and `--posted-since DATE|Nd` (local filter on `created_utc`).
+- A town name several places share plus `--county` now resolves to the town in that county instead of a usage error.
+- `--county`/`--city` help no longer suggests Sibiu.
+
+## 0.2.0 (2026-11-29)
+
+- Release files: MIT `LICENSE`, `SECURITY.md`, this changelog, and licence in `pyproject.toml`.
+
+## 0.1.0
+
+- Read-only client with the JSON envelope (schema 2), documented exit codes, offline `doctor`, cool-down on 403/429/challenges and an offline test suite. Earlier history is in git.

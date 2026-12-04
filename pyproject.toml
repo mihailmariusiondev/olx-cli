@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "olx-cli"
+version = "0.2.0"
+license = "MIT"
+license-files = ["LICENSE"]
+description = "Read-only access to public OLX.ro real estate pages."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["Protego==0.7.0"]
+
+[project.scripts]
+olx = "olx_cli.cli:main"
+
+[dependency-groups]
+dev = ["pytest==9.2.0", "pytest-socket==0.8.1"]
+
+[tool.setuptools.package-data]
+olx_cli = ["data/*.json"]
+
+[tool.pytest.ini_options]
+addopts = "--disable-socket"
+testpaths = ["tests"]

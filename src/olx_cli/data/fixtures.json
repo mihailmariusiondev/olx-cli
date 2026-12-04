@@ -1,0 +1,170 @@
+{
+  "search": {
+    "listing": {
+      "listing": {
+        "pageNumber": 0,
+        "totalPages": 1,
+        "totalElements": 1,
+        "visibleElements": 1,
+        "categoryId": 907,
+        "ads": [
+          {
+            "id": 101,
+            "title": "Synthetic apartment",
+            "description": "Synthetic description for parser checks.",
+            "url": "https://www.olx.ro/d/oferta/synthetic-apartment-IDfixture1.html",
+            "category": {
+              "id": 1165,
+              "type": "real_estate"
+            },
+            "map": {
+              "lat": 45.8,
+              "lon": 24.1,
+              "radius": 1.5,
+              "show_detailed": false
+            },
+            "isBusiness": false,
+            "createdTime": "2026-01-01T00:00:00Z",
+            "lastRefreshTime": "2026-01-02T00:00:00Z",
+            "status": "active",
+            "price": {
+              "regularPrice": {
+                "value": 80000,
+                "currencyCode": "EUR",
+                "negotiable": true
+              }
+            },
+            "params": [
+              {
+                "key": "m",
+                "name": "Suprafata utila",
+                "value": "52 m²",
+                "normalizedValue": "52"
+              },
+              {
+                "key": "floor",
+                "name": "Etaj",
+                "value": "Parter",
+                "normalizedValue": "fl_ground"
+              },
+              {
+                "key": "constructie",
+                "name": "An constructie",
+                "value": "Dupa 2000",
+                "normalizedValue": "dupa-2000"
+              }
+            ],
+            "location": {
+              "cityName": "Sibiu",
+              "cityId": 33555,
+              "regionName": "Sibiu",
+              "regionId": 12,
+              "districtName": "Example district",
+              "pathName": "Sibiu"
+            },
+            "photos": [
+              "https://images.example.invalid/synthetic.jpg"
+            ]
+          }
+        ]
+      },
+      "friendlyLinks": {
+        "data": {
+          "region_id": 12,
+          "city_id": 33555
+        },
+        "metadata": {
+          "names": {
+            "location": {
+              "region": {
+                "normalized_name": "sibiu-judet"
+              }
+            }
+          }
+        }
+      }
+    },
+    "categories": {
+      "list": {
+        "907": {
+          "path": "imobiliare/apartamente-garsoniere-de-vanzare"
+        },
+        "1165": {
+          "path": "imobiliare/apartamente-garsoniere-de-vanzare/2-camere"
+        }
+      }
+    }
+  },
+  "detail": {
+    "ad": {
+      "ad": {
+        "id": 101,
+        "title": "Synthetic apartment",
+        "description": "Synthetic description for parser checks.",
+        "url": "https://www.olx.ro/d/oferta/synthetic-apartment-IDfixture1.html",
+        "category": {
+          "id": 1165,
+          "type": "real_estate"
+        },
+        "map": {
+          "lat": 45.8,
+          "lon": 24.1,
+          "radius": 1.5,
+          "show_detailed": false
+        },
+        "isBusiness": false,
+        "createdTime": "2026-01-01T00:00:00Z",
+        "lastRefreshTime": "2026-01-02T00:00:00Z",
+        "status": "active",
+        "price": {
+          "regularPrice": {
+            "value": 80000,
+            "currencyCode": "EUR",
+            "negotiable": true
+          }
+        },
+        "params": [
+          {
+            "key": "m",
+            "name": "Suprafata utila",
+            "value": "52 m²",
+            "normalizedValue": "52"
+          },
+          {
+            "key": "floor",
+            "name": "Etaj",
+            "value": "Parter",
+            "normalizedValue": "fl_ground"
+          },
+          {
+            "key": "constructie",
+            "name": "An constructie",
+            "value": "Dupa 2000",
+            "normalizedValue": "dupa-2000"
+          }
+        ],
+        "location": {
+          "cityName": "Sibiu",
+          "cityId": 33555,
+          "regionName": "Sibiu",
+          "regionId": 12,
+          "districtName": "Example district",
+          "pathName": "Sibiu"
+        },
+        "photos": [
+          "https://images.example.invalid/synthetic.jpg"
+        ]
+      }
+    },
+    "categories": {
+      "list": {
+        "907": {
+          "path": "imobiliare/apartamente-garsoniere-de-vanzare"
+        },
+        "1165": {
+          "path": "imobiliare/apartamente-garsoniere-de-vanzare/2-camere"
+        }
+      }
+    }
+  }
+}

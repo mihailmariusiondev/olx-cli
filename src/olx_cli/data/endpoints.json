@@ -1,0 +1,10 @@
+{
+  "web_build": "23dfa12a_10520979",
+  "endpoints": [
+    {"method":"GET","host":"www.olx.ro","path":"/robots.txt","auth":"none","request":[],"response":["robots directives"],"access":"implemented","evidence":"HTTP 200 and wildcard policy on the primary robots.txt"},
+    {"method":"GET","host":"www.olx.ro","path":"/imobiliare/{category}/{location?}/","auth":"none","request":["page"],"response":["listing.listing.ads","listing.listing.pageNumber","listing.listing.totalPages","listing.listing.visibleElements","listing.friendlyLinks","categories.list"],"access":"implemented","evidence":"Public OLX listing page, embedded __PRERENDERED_STATE__ and pagination links"},
+    {"method":"GET","host":"www.olx.ro","path":"/d/oferta/{slug}-ID{id}.html","auth":"none","request":[],"response":["ad.ad","categories.list"],"access":"implemented","evidence":"Public OLX detail page, embedded __PRERENDERED_STATE__ and Product JSON-LD"},
+    {"method":"GET","host":"www.olx.ro","path":"/api/v1/offers","auth":"unverified","request":["offset","limit","category_id","region_id","city_id","suggest_filters","return_filters"],"response":[],"access":"robots_disallowed","evidence":"Linked in listing.listing.links.self and .next; /api/ disallowed on the primary robots.txt"},
+    {"method":"GET","host":"www.olx.ro","path":"/app/static/js/{chunk}.js","auth":"none","request":[],"response":["inert JavaScript"],"access":"evidence_only","evidence":"Public linked listing route, main loader, detail desktop and price chunks"}
+  ]
+}
