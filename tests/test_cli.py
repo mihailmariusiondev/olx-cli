@@ -124,6 +124,16 @@ def test_detail_preserves_displayed_and_converted_prices(setup, capsys):
     assert row["created_utc"] == "2026-01-01T00:00:00+00:00"
 
 
+def test_exchange_ad_without_regular_price(setup, capsys):
+    routes, _, fixture = setup
+    ad = fixture["search"]["listing"]["listing"]["ads"][0]
+    ad["price"] = {"exchange": True, "displayValue": "Schimb", "regularPrice": None}
+    routes[ROUTE] = html(fixture["search"])
+    assert cli.main(["search", "--city", "Sibiu", "--json"]) == 0
+    row = envelope(capsys)["data"]["items"][0]
+    assert row["price"] is None and row["price_source"] is None
+
+
 def test_pagination_cursor_duplicates_and_export(setup, capsys):
     routes, calls, fixture = setup
     first = fixture["search"]

@@ -131,7 +131,7 @@
           "properties": {
             "displayValue": {"type": ["string", "null"]},
             "regularPrice": {
-              "type": "object",
+              "type": ["object", "null"],
               "properties": {
                 "value": {"type": ["number", "string"]},
                 "currencyCode": {"type": "string"},
