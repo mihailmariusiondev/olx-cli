@@ -497,3 +497,60 @@ def test_config_example_uses_supported_defaults(setup, capsys):
     assert cli.main(["doctor", "--json"]) == 0
     assert envelope(capsys)["data"]["cache_max_age_seconds"] == 7200
     assert calls == []
+
+
+# Chaos matrix: session / cooldown / drift / block cells not covered above.
+def test_expired_cooldown_lets_reads_through_again(setup, capsys):
+    routes, calls, _ = setup
+    routes[ROUTE] = 429
+    assert cli.main(["--json", "search", "--city", "sibiu"]) == 5
+    envelope(capsys)
+    clock = client.Settings.load().state / "http.json"
+    state = json.loads(clock.read_text())
+    assert state["cooldown_until"] > __import__("time").time() + 80  # Retry-After: 90 is honored
+    state["cooldown_until"] = 1
+    clock.write_text(json.dumps(state))
+    routes[ROUTE] = html(setup[2]["search"])
+    assert cli.main(["--json", "search", "--city", "sibiu"]) == 0
+    assert envelope(capsys)["ok"] is True
+
+
+@pytest.mark.parametrize("garbage", ["", "{not json", '"x"'])
+def test_corrupt_clock_file_fails_closed_never_ok(setup, capsys, garbage):
+    routes, calls, _ = setup
+    clock = client.Settings.load().state / "http.json"
+    clock.parent.mkdir(parents=True, exist_ok=True)
+    clock.write_text(garbage)
+    code = cli.main(["--json", "search", "--city", "sibiu"])
+    env = json.loads(capsys.readouterr().out)
+    assert code != 0 and env["ok"] is False and env["error"]["code"]
+    assert ROUTE not in calls
+
+
+@pytest.mark.parametrize("body", [b"", b"<html></html>", b"\x00\xff garbage", b'{"error":"login"}'])
+@pytest.mark.parametrize("command", [["search", "--city", "sibiu"], ["detail", DETAIL]])
+def test_200_without_page_state_is_drift_not_ok(setup, capsys, body, command):
+    routes, _, _ = setup
+    routes[ROUTE] = routes[DETAIL] = body
+    assert cli.main(["--json", *command]) == 4
+    env = envelope(capsys)
+    assert env["ok"] is False and env["error"]["code"] == "drift"
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+def test_server_errors_are_retryable_exit_4(setup, capsys, status):
+    routes, _, _ = setup
+    routes[ROUTE] = status
+    assert cli.main(["--json", "search", "--city", "sibiu"]) == 4
+    error = envelope(capsys)["error"]
+    assert error["code"] == "upstream" and error["retryable"] is True
+
+
+def test_jsonl_export_keeps_rows_on_stdout_and_drift_warnings_on_stderr(setup, capsys):
+    routes, _, fixture = setup
+    fixture["detail"]["ad"]["ad"].pop("externalUrl", None)
+    routes[DETAIL] = html(fixture["detail"])
+    assert cli.main(["--format", "jsonl", "detail", DETAIL]) == 0
+    out, err = capsys.readouterr()
+    assert [json.loads(line)["id"] for line in out.splitlines()] == [101]
+    assert any("state.ad.ad.externalUrl" in w for w in json.loads(err.splitlines()[-1])["warnings"])
