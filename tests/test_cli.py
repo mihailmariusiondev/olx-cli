@@ -127,11 +127,23 @@ def test_detail_preserves_displayed_and_converted_prices(setup, capsys):
 def test_exchange_ad_without_regular_price(setup, capsys):
     routes, _, fixture = setup
     ad = fixture["search"]["listing"]["listing"]["ads"][0]
-    ad["price"] = {"exchange": True, "displayValue": "Schimb", "regularPrice": None}
+    # Price block exactly as captured live on a swap ("Schimb") ad, 13/12/2026.
+    ad["price"] = {"budget": False, "free": False, "exchange": True, "displayValue": "Schimb", "regularPrice": None}
     routes[ROUTE] = html(fixture["search"])
-    assert cli.main(["search", "--city", "Sibiu", "--json"]) == 0
-    row = envelope(capsys)["data"]["items"][0]
+    for cmd in ("search", "snapshot"):
+        assert cli.main([cmd, "--city", "Sibiu", "--json"]) == 0
+        env = envelope(capsys)
+        assert not [w for w in env["data"]["warnings"] if "regularPrice" in w]
+    row = env["data"]["items"][0]
     assert row["price"] is None and row["price_source"] is None
+
+
+def test_mistyped_regular_price_is_still_drift(setup, capsys):
+    routes, _, fixture = setup
+    fixture["search"]["listing"]["listing"]["ads"][0]["price"]["regularPrice"] = "45000"
+    routes[ROUTE] = html(fixture["search"])
+    assert cli.main(["search", "--city", "Sibiu", "--json"]) == 4
+    assert envelope(capsys)["error"]["message"] == "search: state.listing.listing.ads[0].price.regularPrice should be object or null."
 
 
 def test_pagination_cursor_duplicates_and_export(setup, capsys):

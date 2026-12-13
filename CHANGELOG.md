@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Accept `price.regularPrice: null` (swap "Schimb" ads) instead of reporting drift; a mistyped value still exits 4.
 - Generate the command reference from CLI help and check it in CI.
 
 - Return data with warnings for missing, null, empty or mistyped optional OLX fields by default. Invalid required fields still exit 4 and report the command and field.
