@@ -99,6 +99,7 @@ class Settings:
     state: Path
     data: Path
     max_age: int
+    chrome_profile: Path
 
     @classmethod
     def load(cls, max_age=None):
@@ -107,12 +108,14 @@ class Settings:
             return root if root.is_absolute() else Path.home() / fallback
 
         config = home("XDG_CONFIG_HOME", ".config") / PRODUCT / "config"
-        value = "3600"
+        value, profile = "3600", "~/.config/google-chrome"
         if config.is_file():
             for line in config.read_text().splitlines():
                 key, sep, item = line.split("#", 1)[0].partition("=")
                 if sep and key.strip() == "OLX_MAX_AGE":
                     value = item.strip().strip("'\"")
+                elif sep and key.strip() == "OLX_CHROME_PROFILE":
+                    profile = item.strip().strip("'\"")
         if max_age is None:
             try:
                 max_age = int(os.environ.get("OLX_MAX_AGE", value))
@@ -122,7 +125,8 @@ class Settings:
             raise usage("Cache max age must be nonnegative.")
         return cls(config, home("XDG_CACHE_HOME", ".cache") / PRODUCT,
                    home("XDG_STATE_HOME", ".local/state") / PRODUCT,
-                   home("XDG_DATA_HOME", ".local/share") / PRODUCT, max_age)
+                   home("XDG_DATA_HOME", ".local/share") / PRODUCT, max_age,
+                   Path(os.environ.get("OLX_CHROME_PROFILE", profile)).expanduser())
 
 
 @dataclass(frozen=True)

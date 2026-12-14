@@ -5,6 +5,7 @@ previews unless --confirm. Requests go through curl over HTTP/2 because
 www.olx.ro refuses other TLS clients; the token reaches curl on stdin, never argv.
 """
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -85,6 +86,16 @@ def auth_login(client, port, keep_refresh):
     return auth_status(client)
 
 
+def auth_from_chrome(client):
+    """Take the owner Chrome tab's session from the profile's files (see from_chrome for the shared-family risk)."""
+    path = auth_file(client.settings, client.profile)
+    fresh = from_chrome(client, json_read(path) or {})
+    if not fresh:
+        raise Failure(3, "auth_required", "The owner Chrome profile holds no newer OLX session.", "Open olx.ro once in the owner Chrome, signed in, then retry.")
+    json_write(path, fresh)
+    return auth_status(client)
+
+
 def auth_status(client):
     saved = json_read(auth_file(client.settings, client.profile)) or {}
     left = int(saved.get("expires_at", 0) - time.time())
@@ -104,22 +115,65 @@ def token(client):
         return renew(client, path)
 
 
+def chrome_entry(profile):
+    """The OLX session the owner Chrome's tab last wrote to localStorage, read from the newest write-ahead log of its Local Storage database on disk
+    (no CDP, no browser). Tables Chrome already compacted are Snappy-compressed and not read: None when the newest write is no longer in the log.
+    shortcut: the log only; add a Snappy + LevelDB table reader if compaction makes this miss often."""
+    logs = sorted(Path(profile, "Default", "Local Storage", "leveldb").glob("*.log"))
+    if not logs:
+        return None
+    data = logs[-1].read_bytes()
+    hits = list(re.finditer(rb"@@auth0spajs@@::[A-Za-z0-9]+::default::openid profile email offline_access", data))
+    start = hits and data.find(b'{"body"', hits[-1].end(), hits[-1].end() + 64)  # a removal leaves no value after the last key
+    if not hits or start < 0:
+        return None
+    try:
+        entry, _ = json.JSONDecoder().raw_decode(data[start:].decode("utf-8", "replace"))
+        return {"access_token": entry["body"]["access_token"], "expires_at": entry["expiresAt"], "refresh_token": entry["body"].get("refresh_token")}
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+def from_chrome(client, saved):
+    """The saved session is gone: take the owner Chrome tab's own (OLX_CHROME_PROFILE). A refresh token of the tab is used at most once here (its hash is kept):
+    shared-family risk, the tab keeps its copy, and if the tab or this CLI rotates the token first the other copy is replayed, which makes Auth0 revoke the whole family."""
+    entry = chrome_entry(client.settings.chrome_profile)
+    used = saved.get("used_chrome_tokens", [])
+    if not entry or (entry["refresh_token"] and digest(entry["refresh_token"]) in used):
+        return None
+    out = {"used_chrome_tokens": used[-19:] + ([digest(entry["refresh_token"])] if entry["refresh_token"] else [])}
+    if entry["expires_at"] > time.time() + 60:
+        return {**out, "access_token": entry["access_token"], "expires_at": entry["expires_at"], "saved_utc": utc(),
+                **({"refresh_token": entry["refresh_token"]} if entry["refresh_token"] else {})}
+    return exchange(client, entry["refresh_token"], out) if entry["refresh_token"] else None
+
+
+def exchange(client, refresh_token, keep):
+    """One refresh-token grant; the reply carries the next refresh token (rotation: the old one is dead). None when OLX refuses it."""
+    status, body = call(client, "POST", AUTH, None, {"grant_type": "refresh_token", "client_id": CLIENT_ID, "refresh_token": refresh_token}, bearer=False)
+    if status != 200 or not body or "access_token" not in body:
+        return None
+    return {**keep, "access_token": body["access_token"], "expires_at": time.time() + body.get("expires_in", 1200),
+            "refresh_token": body.get("refresh_token", refresh_token), "saved_utc": utc()}
+
+
 def renew(client, path):
     saved = json_read(path) or {}
     if saved.get("expires_at", 0) > time.time() + 30:  # another command renewed it while this one waited
         return saved["access_token"]
-    if not saved.get("refresh_token"):
-        raise Failure(3, "auth_required", "No valid OLX session token.", "Run: olx auth-login --cdp-port PORT --with-refresh-token")
-    status, body = call(client, "POST", AUTH, None, {"grant_type": "refresh_token", "client_id": CLIENT_ID,
-                                                       "refresh_token": saved["refresh_token"]}, bearer=False)
-    if status != 200 or not body or "access_token" not in body:
-        raise Failure(3, "auth_required", "OLX refused the saved refresh token (expired, revoked or already used).",
-                      "Log in again: olx auth-login --cdp-port PORT --with-refresh-token")
-    # rotation: the reply carries the next refresh token, and the old one is dead, so save before anything else
-    saved.update(access_token=body["access_token"], expires_at=time.time() + body.get("expires_in", 1200),
-                 refresh_token=body.get("refresh_token", saved["refresh_token"]), saved_utc=utc())
-    json_write(path, saved)
-    return saved["access_token"]
+    keep = {"used_chrome_tokens": saved.get("used_chrome_tokens", [])}
+    # rotation: the reply carries the next refresh token and the old one is dead, so it is saved before anything else
+    fresh = exchange(client, saved["refresh_token"], keep) if saved.get("refresh_token") else None
+    fresh = fresh or from_chrome(client, saved)
+    if not fresh:
+        raise Failure(3, "auth_required", "No valid OLX session token, and the owner Chrome holds no newer one.",
+                      "Open olx.ro once in the owner Chrome, signed in, then retry.")
+    json_write(path, fresh)
+    return fresh["access_token"]
 
 
 def quote(text):
@@ -155,7 +209,7 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None):
             client.stamp(state, cooldown_until=time.time() + (3600 if status == 429 else 21600), exit_code=5)
             raise Failure(5, "blocked", f"OLX returned HTTP {status}.", "Wait for the cooldown to expire.", True)
     if status == 401:
-        raise Failure(3, "auth_required", "OLX rejected the session token.", "Run: olx auth login --cdp-port PORT")
+        raise Failure(3, "auth_required", "OLX rejected the session token.", "Open olx.ro once in the owner Chrome, signed in, then retry.")
     if status == 0 or status >= 500:
         raise upstream("upstream", f"OLX returned HTTP {status or 'no response'}.")
     try:

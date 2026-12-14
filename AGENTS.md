@@ -11,7 +11,7 @@ Skill: `skill/SKILL.md`
 | Build | `uv build` |
 
 ## Runtime
-- `uv`, Python >=3.10; dependencies `Protego` (robots.txt) and `websocket-client` (`auth-login` reads the token from a Chrome tab). Account commands need `curl` with HTTP/2.
+- `uv`, Python >=3.10; dependencies `Protego` (robots.txt) and `websocket-client` (only `auth-login --cdp-port`; without it the session is read from the owner Chrome profile's Local Storage log on disk, `OLX_CHROME_PROFILE`). Account commands need `curl` with HTTP/2.
 
 ## Gotchas
 - Tests run with sockets disabled (`--disable-socket`) on synthetic responses.

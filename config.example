@@ -1,2 +1,4 @@
 # Success cache lifetime in seconds. Zero disables reuse.
 OLX_MAX_AGE=3600
+# The owner Chrome's user-data dir: the OLX session is read from its Local Storage files (no browser, no CDP)
+# OLX_CHROME_PROFILE=~/.config/google-chrome

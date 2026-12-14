@@ -362,3 +362,56 @@ def test_image_size_reads_jpeg_and_png(tmp_path):
     png = tmp_path / "a.png"
     png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + (640).to_bytes(4, "big") + (480).to_bytes(4, "big") + b"\x00" * 8)
     assert account.image_size(png) == (640, 480)
+
+
+def chrome_profile(tmp_path, entries):
+    """A Local Storage write-ahead log with the Auth0 entries Chrome wrote, oldest first."""
+    log = tmp_path / "chrome" / "Default" / "Local Storage" / "leveldb" / "000001.log"
+    log.parent.mkdir(parents=True)
+    key = b"_https://www.olx.ro\x00\x01@@auth0spajs@@::" + account.CLIENT_ID.encode() + b"::default::openid profile email offline_access"
+    log.write_bytes(b"".join(b"\x00\x01" + key + b"\x80\x04\x01" + json.dumps(e).encode() for e in entries))
+    return tmp_path / "chrome"
+
+
+def entry(access, refresh, left):
+    return {"body": {"access_token": access, "refresh_token": refresh, "expires_in": 1200}, "expiresAt": time.time() + left}
+
+
+def test_the_session_is_read_from_the_owner_chromes_log_without_a_browser(curl, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("OLX_CHROME_PROFILE", str(chrome_profile(tmp_path, [entry("OLD", "R0", -50), entry("NEWEST", "R1", 900)])))
+    code, env = run_cli(capsys, "auth-login")
+    assert code == 0 and env["data"]["logged_in"] and "NEWEST" not in json.dumps(env)
+    saved = client.json_read(account.auth_file(client.Settings.load()))
+    assert (saved["access_token"], saved["refresh_token"]) == ("NEWEST", "R1") and account.digest("R1") in saved["used_chrome_tokens"]
+
+
+def test_a_dead_refresh_chain_takes_the_owner_chromes_token_once(curl, monkeypatch, tmp_path, capsys):
+    seen, routes, _ = curl
+    monkeypatch.setenv("OLX_CHROME_PROFILE", str(chrome_profile(tmp_path, [entry("EXPIRED", "CR1", -50)])))
+    path = account.auth_file(client.Settings.load())
+    client.json_write(path, {"access_token": "OLD", "expires_at": 1, "refresh_token": "DEAD"})
+    replies = iter([(400, {"error": "invalid_grant"}), (200, {"access_token": "NEW", "refresh_token": "R2", "expires_in": 1200})])
+    routes[("POST", account.AUTH)] = lambda _request: next(replies)
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = (200, {"data": {
+        "active": {"read": 1, "unread": 0}, "buying": {"read": 0, "unread": 0}, "selling": {"read": 1, "unread": 0}}})
+    code, env = run_cli(capsys, "counters")
+    assert code == 0 and [s["body"]["refresh_token"] for s in seen if s["url"] == account.AUTH] == ["DEAD", "CR1"]
+    assert client.json_read(path)["refresh_token"] == "R2"
+    client.json_write(path, {**client.json_read(path), "expires_at": 1, "refresh_token": "DEAD2"})
+    routes[("POST", account.AUTH)] = (400, {"error": "invalid_grant"})
+    code, env = run_cli(capsys, "counters")
+    assert code == 3 and "Open olx.ro once in the owner Chrome" in env["error"]["next_step"]  # CR1 was used already
+
+
+def test_a_removed_or_missing_log_entry_is_no_session(tmp_path):
+    assert account.chrome_entry(tmp_path / "none") is None
+    profile = chrome_profile(tmp_path, [])
+    assert account.chrome_entry(profile) is None
+
+
+def test_a_removal_after_the_last_session_write_means_no_session(tmp_path):
+    profile = chrome_profile(tmp_path, [entry("GONE", "R9", 900)])
+    log = next(profile.glob("Default/Local Storage/leveldb/*.log"))
+    key = b"@@auth0spajs@@::" + account.CLIENT_ID.encode() + b"::default::openid profile email offline_access"
+    log.write_bytes(log.read_bytes() + b"\x00\x00" + key + b"\x8b\n\x01META:https")  # Chrome's delete record: the key, then the next record
+    assert account.chrome_entry(profile) is None

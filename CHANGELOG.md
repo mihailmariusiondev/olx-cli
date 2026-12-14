@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A dead refresh chain or a missing session is replaced from the owner Chrome profile's Local Storage write-ahead log (no CDP, no browser); `auth-login` works without `--cdp-port`. The tab's refresh token is shared with the tab (family-revocation risk documented in the README) and each one is used once.
 - Own-account commands: `auth-login`, `auth-status`, `chats`, `chat`, `reply`, `my-ads`, `my-ad`, `edit-ad` (price, description, photo order, replacement of the main photo). Writes preview unless `--confirm`. New dependency `websocket-client`; the commands call `curl` over HTTP/2.
 - Browserless renewal: `auth-login --with-refresh-token` keeps the refresh token and the CLI renews its access token over plain HTTP; `--profile` for a second account; new `counters`, `mark-read`, `ad-action` (activate, deactivate, finish, remove). Password login cannot be done without a browser (DataDome challenge on the login pages).
 

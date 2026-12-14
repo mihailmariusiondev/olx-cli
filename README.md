@@ -55,7 +55,7 @@ reads local observations. Both work offline.
 ## Your own account
 
 ```sh
-olx auth-login --cdp-port 9222 --with-refresh-token   # once: copy the session from a signed-in browser tab
+olx auth-login                        # optional: every account command copies the session from the owner Chrome profile's files by itself
 olx counters --json                   # unread and read conversation counts (cheap to poll)
 olx chats --unread --json             # inbox of conversations on your ads (--buying for the others)
 olx chat "$CONVERSATION_UUID" --json  # read one conversation
@@ -77,7 +77,12 @@ over plain HTTP and saves the rotated token (`auth-status` shows `renews_itself`
 Run `auth-login` against a Chrome profile that only this CLI uses: the first
 renewal invalidates the browser's own copy of the refresh token and ends that
 browser's session, so never point it at a profile you use yourself. If OLX refuses the
-refresh token (expired or revoked) the commands exit 3; log in again. Tokens live in
+refresh token (expired or revoked) or none is saved, the commands read the owner Chrome profile's
+Local Storage files (`OLX_CHROME_PROFILE`, default `~/.config/google-chrome`; no browser, no debugging port): the newest
+write-ahead-log entry of the OLX tab gives a fresh access token and its refresh token. That token is shared with the tab,
+so if the tab or the CLI rotates it first the other copy is replayed and Auth0 revokes the whole family (both sessions end);
+each tab token is used once (its hash is kept). Chrome's compacted tables are Snappy-compressed and not read, so when the
+newest write left the log the commands exit 3: open olx.ro once in the owner Chrome. Tokens live in
 `${XDG_DATA_HOME:-~/.local/share}/olx-cli/auth.json` (mode 0600); `--profile NAME`
 or `OLX_PROFILE` keeps a second account in `auth-NAME.json`.
 
@@ -206,10 +211,10 @@ usage: olx drift [-h] [--json] [--soft-drift] [--max-age SECONDS] [--live]
 usage: olx selftest [-h] [--json] [--live]
 ```
 
-**`auth-login`** — copy the signed-in OLX session token from a Chrome tab (needs --cdp-port)
+**`auth-login`** — copy the signed-in OLX session token from the owner Chrome profile's files (the commands also do it by themselves when the session is gone)
 
 ```text
-usage: olx auth-login [-h] [--json] [--profile PROFILE] --cdp-port CDP_PORT
+usage: olx auth-login [-h] [--json] [--profile PROFILE] [--cdp-port CDP_PORT]
        [--with-refresh-token]
 ```
 

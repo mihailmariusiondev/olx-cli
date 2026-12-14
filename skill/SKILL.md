@@ -18,9 +18,8 @@ olx detail "$OLX_LISTING_URL" --format jsonl
 olx snapshot --county Cluj
 ```
 
-Own account (chat inbox, own ads, edits): a one-time `olx auth-login --cdp-port PORT
---with-refresh-token` against a Chrome profile only this CLI uses (signed in to www.olx.ro),
-after which the CLI renews its 20-minute token by itself over HTTP; `auth-status` says
+Own account (chat inbox, own ads, edits): the CLI copies the session by itself from the owner Chrome profile's files (`OLX_CHROME_PROFILE`; or `olx auth-login`) and
+renews its 20-minute token over HTTP; `auth-status` says
 whether it does. Password login needs a browser (DataDome), so never promise a
 browserless first login. Exit 3 means log in again. `counters`, `chats`, `chat`,
 `my-ads` and `my-ad` read. `reply`, `mark-read`, `edit-ad` and `ad-action` only print
