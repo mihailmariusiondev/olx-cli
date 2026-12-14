@@ -318,13 +318,15 @@ def test_login_keeps_the_refresh_token_only_when_asked(curl, monkeypatch, capsys
     page = {"type": "page", "url": "https://www.olx.ro/", "webSocketDebuggerUrl": "ws://x"}
     entry = {"body": {"access_token": "T", "refresh_token": "RT"}, "expiresAt": time.time() + 1000}
 
+    sent = []
+
     class Reply:
         read = staticmethod(lambda: json.dumps([page]).encode())
         __enter__ = lambda self: self
         __exit__ = lambda self, *a: None
 
     class Socket:
-        send = lambda self, text: None
+        send = lambda self, text: sent.append(text)
         recv = lambda self: json.dumps({"result": {"result": {"value": json.dumps(entry)}}})
         close = lambda self: None
 
@@ -332,9 +334,9 @@ def test_login_keeps_the_refresh_token_only_when_asked(curl, monkeypatch, capsys
     monkeypatch.setattr("websocket.create_connection", lambda *a, **k: Socket())
     path = account.auth_file(client.Settings.load())
     run_cli(capsys, "auth-login", "--cdp-port", "9")
-    assert "refresh_token" not in client.json_read(path)
+    assert "refresh_token" not in client.json_read(path) and "removeItem" not in sent[-1]
     run_cli(capsys, "auth-login", "--cdp-port", "9", "--with-refresh-token")
-    assert client.json_read(path)["refresh_token"] == "RT"
+    assert client.json_read(path)["refresh_token"] == "RT" and "removeItem" in sent[-1]  # moved: the tab never replays it
 
 
 def test_mark_read_and_ad_action_preview_then_send(curl, capsys):
@@ -351,3 +353,12 @@ def test_mark_read_and_ad_action_preview_then_send(curl, capsys):
     assert run_cli(capsys, "ad-action", "900", "finish", "--confirm")[1]["outcome"] == "sent"
     assert seen[-1]["body"]["variables"]["action"] == "FINISH"
     assert run_cli(capsys, "ad-action", "900", "explode")[0] == 2
+
+
+def test_image_size_reads_jpeg_and_png(tmp_path):
+    jpg = tmp_path / "a.jpg"
+    jpg.write_bytes(b"\xff\xd8" + b"\xff\xe0\x00\x04\x00\x00" + b"\xff\xc0\x00\x11\x08\x02\x58\x03\x20" + b"\x00" * 12)
+    assert account.image_size(jpg) == (800, 600)
+    png = tmp_path / "a.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + (640).to_bytes(4, "big") + (480).to_bytes(4, "big") + b"\x00" * 8)
+    assert account.image_size(png) == (640, 480)

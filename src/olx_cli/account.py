@@ -4,6 +4,7 @@ The bearer token comes from a signed-in Chrome tab (`auth login`). Every write
 previews unless --confirm. Requests go through curl over HTTP/2 because
 www.olx.ro refuses other TLS clients; the token reaches curl on stdin, never argv.
 """
+import fcntl
 import json
 import os
 import re
@@ -41,7 +42,9 @@ def auth_file(settings, profile=None):
 
 
 def auth_login(client, port, keep_refresh):
-    """Bootstrap from a signed-in Chrome tab: copy the access token (about 20 minutes) and, with keep_refresh, the refresh token."""
+    """Bootstrap from a signed-in Chrome tab: copy the access token (about 20 minutes) and, with keep_refresh, move the refresh token.
+    Moved, not copied: OLX's Auth0 revokes the whole token family when a rotated refresh token is replayed, so the tab must never use it again
+    (Chrome signs itself in again with its own session cookie)."""
     settings = client.settings
     import websocket
     try:
@@ -56,7 +59,7 @@ def auth_login(client, port, keep_refresh):
     try:
         ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {"returnByValue": True, "expression":
             "(()=>{const k=Object.keys(localStorage).find(k=>k.startsWith('@@auth0spajs@@::')&&k.includes('::default::'));"
-            "return k&&localStorage[k]})()"}}))
+            "const v=k&&localStorage[k];" + ("k&&localStorage.removeItem(k);" if keep_refresh else "") + "return v})()"}}))
         value = json.loads(ws.recv()).get("result", {}).get("result", {}).get("value")
     finally:
         ws.close()
@@ -86,6 +89,15 @@ def token(client):
     path = auth_file(client.settings, client.profile)
     saved = json_read(path) or {}
     if saved.get("expires_at", 0) > time.time() + 30:
+        return saved["access_token"]
+    with open(path.with_suffix(".lock"), "w") as lock:  # two commands renewing at once would replay the same refresh token and get the family revoked
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return renew(client, path)
+
+
+def renew(client, path):
+    saved = json_read(path) or {}
+    if saved.get("expires_at", 0) > time.time() + 30:  # another command renewed it while this one waited
         return saved["access_token"]
     if not saved.get("refresh_token"):
         raise Failure(3, "auth_required", "No valid OLX session token.", "Run: olx auth-login --cdp-port PORT --with-refresh-token")
@@ -253,7 +265,7 @@ def image_size(path):
         while i + 9 < len(head):
             marker, size = head[i + 1], struct.unpack(">H", head[i + 2:i + 4])[0]
             if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
-                return struct.unpack(">HH", head[i + 7:i + 9])[::-1]
+                return struct.unpack(">HH", head[i + 5:i + 9])[::-1]  # SOF: length, precision, height, width
             i += 2 + size
     raise usage("--photo-1 takes a JPEG or PNG file.")
 
