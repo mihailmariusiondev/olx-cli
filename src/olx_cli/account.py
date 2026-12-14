@@ -6,6 +6,7 @@ www.olx.ro refuses other TLS clients; the token reaches curl on stdin, never arg
 """
 import json
 import os
+import re
 import struct
 import subprocess
 import time
@@ -28,12 +29,20 @@ AD_FIELDS = ("id title status statusCause price currency priceType validTo activ
              "canRefreshForFree photos stats{views observed phones status} messageCounters{total new}")
 
 
-def auth_file(settings):
-    return settings.data / "auth.json"
+AUTH = "https://auth.olx.ro/oauth/token"
+CLIENT_ID = "dw3D30a6jvixBTU9DbLG5zMEaXvsLBoO"  # the site's public single-page-app client id, sent by every page
 
 
-def auth_login(settings, port):
-    """Copy the access token that OLX's own page keeps in localStorage; it lives about 20 minutes."""
+def auth_file(settings, profile=None):
+    """One token file per profile (a second account): auth.json, or auth-NAME.json."""
+    if profile and not re.fullmatch(r"[a-z0-9_-]{1,32}", profile):
+        raise usage("--profile takes lowercase letters, digits, - and _.")
+    return settings.data / (f"auth-{profile}.json" if profile else "auth.json")
+
+
+def auth_login(client, port, keep_refresh):
+    """Bootstrap from a signed-in Chrome tab: copy the access token (about 20 minutes) and, with keep_refresh, the refresh token."""
+    settings = client.settings
     import websocket
     try:
         pages = json.load(urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5))
@@ -53,26 +62,42 @@ def auth_login(settings, port):
         ws.close()
     try:
         entry = json.loads(value)
-        token, expires = entry["body"]["access_token"], entry["expiresAt"]
+        token, expires, refresh = entry["body"]["access_token"], entry["expiresAt"], entry["body"].get("refresh_token")
     except (TypeError, KeyError, ValueError):
         raise Failure(3, "auth_required", "The OLX tab holds no signed-in session.", "Sign in to olx.ro and retry.") from None
     if expires < time.time() + 60:
         raise Failure(3, "auth_required", "The token in the tab is about to expire.", "Reload the OLX tab and retry.")
-    json_write(auth_file(settings), {"access_token": token, "expires_at": expires, "saved_utc": utc()})
-    return auth_status(settings)
+    saved = {"access_token": token, "expires_at": expires, "saved_utc": utc()}
+    if keep_refresh and refresh:
+        saved["refresh_token"] = refresh
+    json_write(auth_file(settings, client.profile), saved)
+    return auth_status(client)
 
 
-def auth_status(settings):
-    saved = json_read(auth_file(settings)) or {}
+def auth_status(client):
+    saved = json_read(auth_file(client.settings, client.profile)) or {}
     left = int(saved.get("expires_at", 0) - time.time())
-    return {"logged_in": left > 0, "seconds_left": max(left, 0), "saved_utc": saved.get("saved_utc"),
-            "file": str(auth_file(settings))}
+    return {"logged_in": left > 0, "seconds_left": max(left, 0), "renews_itself": bool(saved.get("refresh_token")),
+            "saved_utc": saved.get("saved_utc"), "file": str(auth_file(client.settings, client.profile))}
 
 
-def token(settings):
-    saved = json_read(auth_file(settings)) or {}
-    if saved.get("expires_at", 0) < time.time() + 5:
-        raise Failure(3, "auth_required", "No valid OLX session token.", "Run: olx auth login --cdp-port PORT")
+def token(client):
+    """The saved access token; when it is about to expire a saved refresh token renews it over plain HTTP (no browser)."""
+    path = auth_file(client.settings, client.profile)
+    saved = json_read(path) or {}
+    if saved.get("expires_at", 0) > time.time() + 30:
+        return saved["access_token"]
+    if not saved.get("refresh_token"):
+        raise Failure(3, "auth_required", "No valid OLX session token.", "Run: olx auth-login --cdp-port PORT --with-refresh-token")
+    status, body = call(client, "POST", AUTH, None, {"grant_type": "refresh_token", "client_id": CLIENT_ID,
+                                                       "refresh_token": saved["refresh_token"]}, bearer=False)
+    if status != 200 or not body or "access_token" not in body:
+        raise Failure(3, "auth_required", "OLX refused the saved refresh token (expired, revoked or already used).",
+                      "Log in again: olx auth-login --cdp-port PORT --with-refresh-token")
+    # rotation: the reply carries the next refresh token, and the old one is dead, so save before anything else
+    saved.update(access_token=body["access_token"], expires_at=time.time() + body.get("expires_in", 1200),
+                 refresh_token=body.get("refresh_token", saved["refresh_token"]), saved_utc=utc())
+    json_write(path, saved)
     return saved["access_token"]
 
 
@@ -82,10 +107,9 @@ def quote(text):
 
 def call(client, method, url, headers=None, body=None, bearer=True, raw=None):
     """One paced request. Returns (status, parsed JSON or None). 401 -> exit 3, 403/429 -> cooldown and exit 5."""
-    settings = client.settings
     head = {"User-Agent": AGENT, "Accept": "application/json", **(headers or {})}
     if bearer:
-        head["Authorization"] = "Bearer " + token(settings)
+        head["Authorization"] = "Bearer " + token(client)
     if body is not None:
         head["Content-Type"] = "application/json"
     config = "".join(f"header = {quote(f'{k}: {v}')}\n" for k, v in head.items())
@@ -106,7 +130,7 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None):
         client.requests += 1
         text, _, code = done.stdout.rpartition(b"\n")
         status = int(code or 0)
-        if status in (403, 429):
+        if status in (403, 429) and not text.lstrip().startswith(b'{"error"'):  # Auth0 answers its JSON errors with 403
             client.stamp(state, cooldown_until=time.time() + (3600 if status == 429 else 21600), exit_code=5)
             raise Failure(5, "blocked", f"OLX returned HTTP {status}.", "Wait for the cooldown to expire.", True)
     if status == 401:
@@ -307,3 +331,33 @@ def send_reply(client, plan):
     step = plan[0]
     status = write(client, step["method"], step["url"], step["headers"], step["body"], "message")
     return {"sent": [{"step": "reply", "status": status, "message_id": step["body"]["message"]["message_id"]}]}
+
+
+def counters(client):
+    """Unread/read conversation counts: the cheap thing to poll."""
+    status, body = call(client, "GET", f"{CHAT}/api/conversations/counters", chat_headers())
+    data = check(status, body, "the counters")["data"]
+    return {"active": data["active"], "buying": data["buying"], "selling": data["selling"]}
+
+
+def mark_read_plan(conversation):
+    return [{"method": "POST", "url": f"{CHAT}/api/conversations/{conversation}/read", "headers": chat_headers(),
+             "body": {"event_uuid": str(uuid.uuid4())}}]
+
+
+ACTIONS = {"activate": "ACTIVATE", "deactivate": "DEACTIVATE", "finish": "FINISH", "remove": "REMOVE"}
+ACTION_MUTATION = ("mutation UpdateAd($adId:Int,$action:MyAdsAction){myAds{updateAd(adId:$adId,action:$action)"
+                   "{adId status message activateResult{status code}}}}")
+
+
+def action_plan(ad_id, action):
+    return [{"method": "POST", "url": GRAPHQL, "headers": {"site": "olxro", "X-Client": "DESKTOP"},
+             "body": {"operationName": "UpdateAd", "query": ACTION_MUTATION,
+                      "variables": {"adId": ad_id, "action": ACTIONS[action]}}}]
+
+
+def send_one(client, plan, what, step):
+    """Send a one-request plan through the write path; the reply is returned as the step result."""
+    request = plan[0]
+    status = write(client, request["method"], request["url"], request["headers"], request["body"], what)
+    return {"sent": [{"step": step, "status": status}]}

@@ -55,30 +55,40 @@ reads local observations. Both work offline.
 ## Your own account
 
 ```sh
-olx auth-login --cdp-port 9222        # copy the token from an open, signed-in www.olx.ro tab
+olx auth-login --cdp-port 9222 --with-refresh-token   # once: copy the session from a signed-in browser tab
+olx counters --json                   # unread and read conversation counts (cheap to poll)
 olx chats --unread --json             # inbox of conversations on your ads (--buying for the others)
 olx chat "$CONVERSATION_UUID" --json  # read one conversation
 olx reply "$CONVERSATION_UUID" --text "Still available."          # preview only
+olx mark-read "$CONVERSATION_UUID"                                # preview only
 olx my-ads --status active --json     # status, expiry, views, phone reveals, messages
 olx my-ad "$AD_ID" --json             # one ad with its photo order
 olx edit-ad "$AD_ID" --price 90000 --photo-order 2,1,3            # preview only
 olx edit-ad "$AD_ID" --description-file new.txt --photo-1 main.jpg --confirm
+olx ad-action "$AD_ID" deactivate     # activate | deactivate | finish | remove; preview only
 ```
 
-`auth-login` needs Chrome started with remote debugging and a tab on www.olx.ro.
-It saves the page's access token, valid about 20 minutes, to
-`${XDG_DATA_HOME:-~/.local/share}/olx-cli/auth.json` (mode 0600). When it
-expires, run `auth-login` again; the CLI never refreshes it and never reads
-cookies or passwords. `auth-status` works offline.
+**Login.** OLX's login pages sit behind a DataDome JavaScript challenge (plain HTTP
+gets HTTP 403 with an `x-datadome` header), so a password login needs a browser;
+this CLI cannot do it by itself. What it does without a browser is renew: after
+`auth-login --with-refresh-token` it keeps the refresh token and, whenever the
+20-minute access token is about to expire, exchanges it at `auth.olx.ro/oauth/token`
+over plain HTTP and saves the rotated token (`auth-status` shows `renews_itself`).
+Run `auth-login` against a Chrome profile that only this CLI uses: the first
+renewal invalidates the browser's own copy of the refresh token and ends that
+browser's session, so never point it at a profile you use yourself. If OLX refuses the
+refresh token (expired or revoked) the commands exit 3; log in again. Tokens live in
+`${XDG_DATA_HOME:-~/.local/share}/olx-cli/auth.json` (mode 0600); `--profile NAME`
+or `OLX_PROFILE` keeps a second account in `auth-NAME.json`.
 
-`reply` and `edit-ad` print the exact request and send nothing unless you pass
-`--confirm`; `--dry-run` forces the preview. `edit-ad` reads the edit form first
-(three read requests) so the preview is the complete request the site's own form sends.
-The responses of the two write requests have not been observed, and the photo
-upload (`--photo-1`) was never observed live, so a first real send should be
-watched. If a write fails after it may have left (timeout, unreadable or
-redirect reply), the error has `write_happened: true`: read the ad or
-conversation back before sending again.
+`reply`, `mark-read`, `edit-ad` and `ad-action` print the exact request and send
+nothing unless you pass `--confirm`; `--dry-run` forces the preview. `edit-ad` reads
+the edit form first (three read requests) so the preview is the complete request the
+site's own form sends. The responses of the write requests, `mark-read`, `ad-action`
+and the photo upload (`--photo-1`) were never observed live, so a first real send
+should be watched. If a write fails after it may have left (timeout, unreadable or
+redirect reply), the error has `write_happened: true`: read the ad or conversation
+back before sending again.
 
 The requests go through `curl` over HTTP/2, which must be installed:
 `www.olx.ro/api/` answers other TLS clients with a 403. The token reaches curl
@@ -128,7 +138,7 @@ Run `olx COMMAND --help` for flag descriptions.
 
 ```text
 usage: olx [-h] [--json] [--format {jsonl,csv}]
-       {search,detail,snapshot,diff,history,raw,doctor,drift,selftest,auth-login,auth-status,chats,chat,reply,my-ads,my-ad,edit-ad}
+       {search,detail,snapshot,diff,history,raw,doctor,drift,selftest,auth-login,auth-status,chats,chat,reply,counters,mark-read,ad-action,my-ads,my-ad,edit-ad}
        ...
 ```
 
@@ -199,52 +209,74 @@ usage: olx selftest [-h] [--json] [--live]
 **`auth-login`** — copy the signed-in OLX session token from a Chrome tab (needs --cdp-port)
 
 ```text
-usage: olx auth-login [-h] [--json] --cdp-port CDP_PORT
+usage: olx auth-login [-h] [--json] [--profile PROFILE] --cdp-port CDP_PORT
+       [--with-refresh-token]
 ```
 
 **`auth-status`** — show whether a saved session token is still valid (no network)
 
 ```text
-usage: olx auth-status [-h] [--json]
+usage: olx auth-status [-h] [--json] [--profile PROFILE]
 ```
 
 **`chats`** — list your own chat conversations (needs auth-login)
 
 ```text
-usage: olx chats [-h] [--json] [--unread] [--archived] [--buying] [--offset OFFSET]
+usage: olx chats [-h] [--json] [--profile PROFILE] [--unread] [--archived] [--buying]
+       [--offset OFFSET]
 ```
 
 **`chat`** — read one of your conversations by its UUID
 
 ```text
-usage: olx chat [-h] [--json] conversation
+usage: olx chat [-h] [--json] [--profile PROFILE] conversation
 ```
 
 **`reply`** — send a chat reply; previews unless --confirm
 
 ```text
-usage: olx reply [-h] [--json] --text TEXT [--confirm] [--dry-run] conversation
+usage: olx reply [-h] [--json] [--profile PROFILE] --text TEXT [--confirm] [--dry-run]
+       conversation
+```
+
+**`counters`** — unread and read conversation counts (cheap to poll)
+
+```text
+usage: olx counters [-h] [--json] [--profile PROFILE]
+```
+
+**`mark-read`** — mark a conversation read; previews unless --confirm
+
+```text
+usage: olx mark-read [-h] [--json] [--profile PROFILE] [--confirm] [--dry-run] conversation
+```
+
+**`ad-action`** — activate, deactivate, finish or remove your ad; previews unless --confirm
+
+```text
+usage: olx ad-action [-h] [--json] [--profile PROFILE] [--confirm] [--dry-run] ad_id
+       {activate,deactivate,finish,remove}
 ```
 
 **`my-ads`** — list your own ads with status, expiry and view counts
 
 ```text
-usage: olx my-ads [-h] [--json] [--status {active,waiting,unpaid,finished,moderated}] [--limit
-       LIMIT] [--offset OFFSET]
+usage: olx my-ads [-h] [--json] [--profile PROFILE] [--status
+       {active,waiting,unpaid,finished,moderated}] [--limit LIMIT] [--offset OFFSET]
 ```
 
 **`my-ad`** — read one of your own ads by numeric ID, with photo order
 
 ```text
-usage: olx my-ad [-h] [--json] ad_id
+usage: olx my-ad [-h] [--json] [--profile PROFILE] ad_id
 ```
 
 **`edit-ad`** — change price, description or photos of your ad; previews unless --confirm
 
 ```text
-usage: olx edit-ad [-h] [--json] [--price PRICE] [--description DESCRIPTION |
-       --description-file DESCRIPTION_FILE] [--photo-order PHOTO_ORDER] [--photo-1 FILE]
-       [--confirm] [--dry-run] ad_id
+usage: olx edit-ad [-h] [--json] [--profile PROFILE] [--price PRICE] [--description
+       DESCRIPTION | --description-file DESCRIPTION_FILE] [--photo-order PHOTO_ORDER]
+       [--photo-1 FILE] [--confirm] [--dry-run] ad_id
 ```
 
 <!-- cli-help:end -->

@@ -18,9 +18,11 @@ olx detail "$OLX_LISTING_URL" --format jsonl
 olx snapshot --county Cluj
 ```
 
-Own account (chat inbox, own ads, edits): start Chrome with remote debugging, sign
-in to www.olx.ro, then `olx auth-login --cdp-port PORT` (the token lasts about 20
-minutes; repeat when `auth-status` says expired, exit 3). `chats`, `chat`, `my-ads`
-and `my-ad` read. `reply` and `edit-ad` only print the exact request until you add
-`--confirm`; show the preview to the account owner before confirming. One request
-at a time; on exit 5 wait for the cooldown.
+Own account (chat inbox, own ads, edits): a one-time `olx auth-login --cdp-port PORT
+--with-refresh-token` against a Chrome profile only this CLI uses (signed in to www.olx.ro),
+after which the CLI renews its 20-minute token by itself over HTTP; `auth-status` says
+whether it does. Password login needs a browser (DataDome), so never promise a
+browserless first login. Exit 3 means log in again. `counters`, `chats`, `chat`,
+`my-ads` and `my-ad` read. `reply`, `mark-read`, `edit-ad` and `ad-action` only print
+the exact request until you add `--confirm`; show the preview to the account owner
+before confirming. One request at a time; on exit 5 wait for the cooldown.

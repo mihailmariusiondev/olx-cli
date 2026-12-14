@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Own-account commands: `auth-login`, `auth-status`, `chats`, `chat`, `reply`, `my-ads`, `my-ad`, `edit-ad` (price, description, photo order, replacement of the main photo). Writes preview unless `--confirm`. New dependency `websocket-client`; the commands call `curl` over HTTP/2.
+- Browserless renewal: `auth-login --with-refresh-token` keeps the refresh token and the CLI renews its access token over plain HTTP; `--profile` for a second account; new `counters`, `mark-read`, `ad-action` (activate, deactivate, finish, remove). Password login cannot be done without a browser (DataDome challenge on the login pages).
 
 - Accept `price.regularPrice: null` (swap "Schimb" ads) instead of reporting drift; a mistyped value still exits 4.
 - Generate the command reference from CLI help and check it in CI.

@@ -103,6 +103,9 @@ def parser():
         "chats": "list your own chat conversations (needs auth-login)",
         "chat": "read one of your conversations by its UUID",
         "reply": "send a chat reply; previews unless --confirm",
+        "counters": "unread and read conversation counts (cheap to poll)",
+        "mark-read": "mark a conversation read; previews unless --confirm",
+        "ad-action": "activate, deactivate, finish or remove your ad; previews unless --confirm",
         "my-ads": "list your own ads with status, expiry and view counts",
         "my-ad": "read one of your own ads by numeric ID, with photo order",
         "edit-ad": "change price, description or photos of your ad; previews unless --confirm",
@@ -147,15 +150,23 @@ def parser():
             cmd.add_argument("--snapshot-id", type=positive, help="choose a local snapshot number to compare with its predecessor (example: olx diff --snapshot-id 123)")
         if name == "history":
             cmd.add_argument("listing_id", type=positive)
+        if name in ACCOUNT:
+            cmd.add_argument("--profile", help="named account (token file auth-NAME.json); default: OLX_PROFILE or the unnamed one")
         if name == "auth-login":
             cmd.add_argument("--cdp-port", type=positive, required=True, help="Chrome remote-debugging port with an open, signed-in www.olx.ro tab")
+            cmd.add_argument("--with-refresh-token", action="store_true",
+                             help="also keep the refresh token so the CLI renews itself; use a Chrome profile only this CLI uses, "
+                                  "the first renewal logs that browser's session out")
         if name == "chats":
             cmd.add_argument("--unread", action="store_true", help="only conversations with unread messages")
             cmd.add_argument("--archived", action="store_true", help="the archive instead of the inbox")
             cmd.add_argument("--buying", action="store_true", help="conversations on other sellers' ads instead of your own")
             cmd.add_argument("--offset", type=nonnegative_int, default=0)
-        if name in ("chat", "reply"):
+        if name in ("chat", "reply", "mark-read"):
             cmd.add_argument("conversation", help="conversation UUID from chats")
+        if name == "ad-action":
+            cmd.add_argument("ad_id", type=positive, help="numeric ad ID from my-ads")
+            cmd.add_argument("action", choices=tuple(account.ACTIONS))
         if name == "reply":
             cmd.add_argument("--text", required=True, help="message text (up to 5000 characters)")
         if name == "my-ads":
@@ -171,7 +182,7 @@ def parser():
             text.add_argument("--description-file", help="read the new description from a file")
             cmd.add_argument("--photo-order", type=order, help="new photo order as 1-based positions, for example 2,1,3")
             cmd.add_argument("--photo-1", metavar="FILE", help="replace the main photo with this JPEG or PNG")
-        if name in ("reply", "edit-ad"):
+        if name in ("reply", "edit-ad", "mark-read", "ad-action"):
             cmd.add_argument("--confirm", action="store_true", help="really send; without it the exact request is only printed")
             cmd.add_argument("--dry-run", action="store_true", help="print the request even with --confirm")
         if name in ("doctor", "drift", "selftest"):
@@ -235,16 +246,19 @@ def drift(client, live):
                          for access in ("implemented", "account", "robots_disallowed", "evidence_only")}}
 
 
-ACCOUNT = ("auth-login", "auth-status", "chats", "chat", "reply", "my-ads", "my-ad", "edit-ad")
+ACCOUNT = ("auth-login", "auth-status", "chats", "chat", "reply", "counters", "mark-read", "ad-action", "my-ads", "my-ad", "edit-ad")
 
 
 def account_command(args, client):
-    settings, cmd = client.settings, args.command
+    cmd = args.command
+    client.profile = args.profile or os.environ.get("OLX_PROFILE") or None
     if cmd == "auth-login":
-        return "ok", account.auth_login(settings, args.cdp_port)
+        return "ok", account.auth_login(client, args.cdp_port, args.with_refresh_token)
     if cmd == "auth-status":
-        return "ok", account.auth_status(settings)
-    if cmd == "chats":
+        return "ok", account.auth_status(client)
+    if cmd == "counters":
+        data = account.counters(client)
+    elif cmd == "chats":
         data = account.chats(client, args.unread, args.archived, args.buying, args.offset)
     elif cmd == "chat":
         data = account.chat(client, args.conversation)
@@ -252,6 +266,11 @@ def account_command(args, client):
         data = account.ads(client, args.status, args.limit, args.offset)
     elif cmd == "my-ad":
         data = account.ad(client, args.ad_id)
+    elif cmd in ("mark-read", "ad-action"):
+        plan = account.mark_read_plan(args.conversation) if cmd == "mark-read" else account.action_plan(args.ad_id, args.action)
+        if not args.confirm or args.dry_run:
+            return account.preview(plan)
+        return "sent", account.send_one(client, plan, "read mark" if cmd == "mark-read" else args.action, cmd)
     elif cmd == "reply":
         if not args.text.strip() or len(args.text) > 5000:
             raise usage("The message must have 1 to 5000 characters.")

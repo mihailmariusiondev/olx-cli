@@ -139,6 +139,7 @@ class Client:
         self.command = command
         self.warnings = []
         self.interval = interval
+        self.profile = None
         self.snapshot_page_limit = None
         self.requests = 0
         self.cache_hits = 0

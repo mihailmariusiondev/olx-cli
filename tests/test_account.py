@@ -275,3 +275,79 @@ def test_confirmed_photo_path_uploads_then_puts(curl, tmp_path, capsys, monkeypa
     images = seen[-1]["body"]["images"]
     assert images[0]["filename"] == "uploaded-RO" and images[0]["url"].endswith("/uploaded-RO/image")
     assert [i["filename"] for i in images[1:]] == ["f2-RO"]
+
+
+def test_expired_token_renews_itself_with_the_refresh_token(curl, capsys):
+    seen, routes, _ = curl
+    path = account.auth_file(client.Settings.load())
+    client.json_write(path, {"access_token": "OLD", "expires_at": 1, "refresh_token": "R1"})
+    routes[("POST", account.AUTH)] = (200, {"access_token": "NEW", "refresh_token": "R2", "expires_in": 1200})
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = (200, {"data": {
+        "active": {"read": 1, "unread": 0}, "buying": {"read": 0, "unread": 0}, "selling": {"read": 1, "unread": 0}}})
+    code, env = run_cli(capsys, "counters")
+    assert code == 0 and env["data"]["selling"] == {"read": 1, "unread": 0}
+    assert seen[0]["url"] == account.AUTH and seen[0]["body"] == {
+        "grant_type": "refresh_token", "client_id": account.CLIENT_ID, "refresh_token": "R1"}
+    assert "Authorization" not in seen[0]["headers"] and seen[1]["headers"]["Authorization"] == "Bearer NEW"
+    saved = client.json_read(path)  # rotation: the new refresh token replaces the old one
+    assert (saved["access_token"], saved["refresh_token"]) == ("NEW", "R2")
+    assert run_cli(capsys, "auth-status")[1]["data"]["renews_itself"] is True
+
+
+def test_refused_refresh_is_a_login_error_not_a_cooldown(curl, capsys):
+    seen, routes, _ = curl
+    client.json_write(account.auth_file(client.Settings.load()), {"access_token": "OLD", "expires_at": 1, "refresh_token": "R1"})
+    routes[("POST", account.AUTH)] = (403, {"error": "invalid_grant", "error_description": "Unknown or invalid refresh token."})
+    code, env = run_cli(capsys, "chats")
+    assert (code, env["error"]["code"]) == (3, "auth_required")
+    assert client.json_read(client.Settings.load().state / "http.json").get("cooldown_until") is None
+    client.json_write(account.auth_file(client.Settings.load()), {"access_token": "OLD", "expires_at": 1})
+    assert run_cli(capsys, "chats")[0] == 3 and len(seen) == 1  # no refresh token: nothing is sent at all
+
+
+def test_profiles_use_separate_token_files(curl, capsys):
+    seen, routes, _ = curl
+    client.json_write(account.auth_file(client.Settings.load(), "shop"), {"access_token": "SHOP", "expires_at": time.time() + 600})
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = (200, {"data": {"active": {}, "buying": {}, "selling": {}}})
+    assert run_cli(capsys, "counters", "--profile", "shop")[0] == 0
+    assert seen[-1]["headers"]["Authorization"] == "Bearer SHOP"
+    assert run_cli(capsys, "counters", "--profile", "../x")[0] == 2
+
+
+def test_login_keeps_the_refresh_token_only_when_asked(curl, monkeypatch, capsys):
+    page = {"type": "page", "url": "https://www.olx.ro/", "webSocketDebuggerUrl": "ws://x"}
+    entry = {"body": {"access_token": "T", "refresh_token": "RT"}, "expiresAt": time.time() + 1000}
+
+    class Reply:
+        read = staticmethod(lambda: json.dumps([page]).encode())
+        __enter__ = lambda self: self
+        __exit__ = lambda self, *a: None
+
+    class Socket:
+        send = lambda self, text: None
+        recv = lambda self: json.dumps({"result": {"result": {"value": json.dumps(entry)}}})
+        close = lambda self: None
+
+    monkeypatch.setattr(account, "urlopen", lambda url, timeout: Reply())
+    monkeypatch.setattr("websocket.create_connection", lambda *a, **k: Socket())
+    path = account.auth_file(client.Settings.load())
+    run_cli(capsys, "auth-login", "--cdp-port", "9")
+    assert "refresh_token" not in client.json_read(path)
+    run_cli(capsys, "auth-login", "--cdp-port", "9", "--with-refresh-token")
+    assert client.json_read(path)["refresh_token"] == "RT"
+
+
+def test_mark_read_and_ad_action_preview_then_send(curl, capsys):
+    seen, routes, _ = curl
+    routes[("POST", f"{account.CHAT}/api/conversations/{CONV}/read")] = (200, {})
+    routes[("POST", account.GRAPHQL)] = (200, {"data": {"myAds": {"updateAd": {"adId": 900, "status": "OK"}}}})
+    code, env = run_cli(capsys, "mark-read", CONV)
+    assert env["outcome"] == "preview" and seen == []
+    assert re.fullmatch(r"[0-9a-f-]{36}", env["data"]["requests"][0]["body"]["event_uuid"])
+    assert run_cli(capsys, "mark-read", CONV, "--confirm")[1]["outcome"] == "sent"
+    code, env = run_cli(capsys, "ad-action", "900", "remove")
+    body = env["data"]["requests"][0]["body"]
+    assert env["outcome"] == "preview" and body["variables"] == {"adId": 900, "action": "REMOVE"} and len(seen) == 1
+    assert run_cli(capsys, "ad-action", "900", "finish", "--confirm")[1]["outcome"] == "sent"
+    assert seen[-1]["body"]["variables"]["action"] == "FINISH"
+    assert run_cli(capsys, "ad-action", "900", "explode")[0] == 2
