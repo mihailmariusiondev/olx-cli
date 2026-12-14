@@ -12,7 +12,7 @@ from importlib.metadata import version
 
 from protego import Protego
 
-from . import history, listings, selftest
+from . import account, history, listings, selftest
 from .client import Client, Failure, ORIGIN, PRODUCT, ROBOTS, Settings, json_read, upstream, usage
 from .schema import resource, validate
 
@@ -57,6 +57,19 @@ def positive(text):
     return result
 
 
+def nonnegative_int(text):
+    if not text.isdigit():
+        raise argparse.ArgumentTypeError("expected a nonnegative integer")
+    return int(text)
+
+
+def order(text):
+    try:
+        return [int(part) for part in text.split(",")]
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected positions such as 2,1,3") from None
+
+
 def since(text):
     """YYYY-MM-DD or Nd -> UTC ISO start, compared as a string with each row's created_utc."""
     try:
@@ -85,6 +98,14 @@ def parser():
         "doctor": "inspect local configuration, robots.txt and HTTP state",
         "drift": "check packaged page shapes and optionally verify against OLX",
         "selftest": "exercise read commands on fixtures or on public OLX pages",
+        "auth-login": "copy the signed-in OLX session token from a Chrome tab (needs --cdp-port)",
+        "auth-status": "show whether a saved session token is still valid (no network)",
+        "chats": "list your own chat conversations (needs auth-login)",
+        "chat": "read one of your conversations by its UUID",
+        "reply": "send a chat reply; previews unless --confirm",
+        "my-ads": "list your own ads with status, expiry and view counts",
+        "my-ad": "read one of your own ads by numeric ID, with photo order",
+        "edit-ad": "change price, description or photos of your ad; previews unless --confirm",
     }
     for name, desc in descriptions.items():
         cmd = sub.add_parser(name, description=desc, help=desc)
@@ -126,6 +147,33 @@ def parser():
             cmd.add_argument("--snapshot-id", type=positive, help="choose a local snapshot number to compare with its predecessor (example: olx diff --snapshot-id 123)")
         if name == "history":
             cmd.add_argument("listing_id", type=positive)
+        if name == "auth-login":
+            cmd.add_argument("--cdp-port", type=positive, required=True, help="Chrome remote-debugging port with an open, signed-in www.olx.ro tab")
+        if name == "chats":
+            cmd.add_argument("--unread", action="store_true", help="only conversations with unread messages")
+            cmd.add_argument("--archived", action="store_true", help="the archive instead of the inbox")
+            cmd.add_argument("--buying", action="store_true", help="conversations on other sellers' ads instead of your own")
+            cmd.add_argument("--offset", type=nonnegative_int, default=0)
+        if name in ("chat", "reply"):
+            cmd.add_argument("conversation", help="conversation UUID from chats")
+        if name == "reply":
+            cmd.add_argument("--text", required=True, help="message text (up to 5000 characters)")
+        if name == "my-ads":
+            cmd.add_argument("--status", choices=account.STATUSES, default="active")
+            cmd.add_argument("--limit", type=positive, default=50)
+            cmd.add_argument("--offset", type=nonnegative_int, default=0)
+        if name in ("my-ad", "edit-ad"):
+            cmd.add_argument("ad_id", type=positive, help="numeric ad ID from my-ads")
+        if name == "edit-ad":
+            cmd.add_argument("--price", type=positive, help="new asking price in the ad's own currency (whole units)")
+            text = cmd.add_mutually_exclusive_group()
+            text.add_argument("--description", help="new description text")
+            text.add_argument("--description-file", help="read the new description from a file")
+            cmd.add_argument("--photo-order", type=order, help="new photo order as 1-based positions, for example 2,1,3")
+            cmd.add_argument("--photo-1", metavar="FILE", help="replace the main photo with this JPEG or PNG")
+        if name in ("reply", "edit-ad"):
+            cmd.add_argument("--confirm", action="store_true", help="really send; without it the exact request is only printed")
+            cmd.add_argument("--dry-run", action="store_true", help="print the request even with --confirm")
         if name in ("doctor", "drift", "selftest"):
             live_help = {"doctor": "fetch robots.txt once", "drift": "fetch a live listing page and one listing detail",
                          "selftest": "test public OLX reads with at least ten seconds between requests"}
@@ -143,7 +191,8 @@ def doctor(client, live):
         stamp = cached["retrieved_utc"] if cached else None
     return {
         "version": version("olx-cli"), "python": sys.version.split()[0],
-        "auth_source": "none", "secret_names": [],
+        "auth_source": "saved-token" if account.auth_file(settings).is_file() else "none",
+        "secret_names": ["auth.json"] if account.auth_file(settings).is_file() else [],
         "config": {"path": str(settings.config), "exists": settings.config.is_file(),
                    "keys": ["OLX_MAX_AGE"], "env_names_present": [
                        key for key in ("OLX_MAX_AGE", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
@@ -183,7 +232,46 @@ def drift(client, live):
     return {"mode": "live" if live else "offline", "checks": sorted(fixtures),
             "web_builds": sorted(builds), "fixture_build": inventory["web_build"],
             "coverage": {access: sum(r["access"] == access for r in inventory["endpoints"])
-                         for access in ("implemented", "robots_disallowed", "evidence_only")}}
+                         for access in ("implemented", "account", "robots_disallowed", "evidence_only")}}
+
+
+ACCOUNT = ("auth-login", "auth-status", "chats", "chat", "reply", "my-ads", "my-ad", "edit-ad")
+
+
+def account_command(args, client):
+    settings, cmd = client.settings, args.command
+    if cmd == "auth-login":
+        return "ok", account.auth_login(settings, args.cdp_port)
+    if cmd == "auth-status":
+        return "ok", account.auth_status(settings)
+    if cmd == "chats":
+        data = account.chats(client, args.unread, args.archived, args.buying, args.offset)
+    elif cmd == "chat":
+        data = account.chat(client, args.conversation)
+    elif cmd == "my-ads":
+        data = account.ads(client, args.status, args.limit, args.offset)
+    elif cmd == "my-ad":
+        data = account.ad(client, args.ad_id)
+    elif cmd == "reply":
+        if not args.text.strip() or len(args.text) > 5000:
+            raise usage("The message must have 1 to 5000 characters.")
+        plan = account.send_plan(args.conversation, args.text)
+        if not args.confirm or args.dry_run:
+            return account.preview(plan)
+        return "sent", account.send_reply(client, plan)
+    else:
+        text = args.description
+        if args.description_file:
+            text = open(args.description_file, encoding="utf-8").read().strip()
+        if args.price is None and text is None and not args.photo_order and not args.photo_1:
+            raise usage("Give at least one of --price, --description, --description-file, --photo-order, --photo-1.")
+        plan, photo = account.edit_plan(client, args.ad_id, args.price, text, args.photo_order, args.photo_1)
+        if plan is None:
+            return "not_found", None
+        if not args.confirm or args.dry_run:
+            return account.preview(plan)
+        return "sent", account.run_plan(client, plan, photo)
+    return ("ok" if data else "not_found"), data
 
 
 def execute(args, client, progress):
@@ -192,6 +280,8 @@ def execute(args, client, progress):
         return "ok", selftest.run(client.settings, args.live, execute, parser())
     if args.command == "doctor":
         return "ok", doctor(client, args.live)
+    if args.command in ACCOUNT:
+        return account_command(args, client)
     if args.command == "drift":
         return "ok", drift(client, args.live)
     if args.command in ("search", "snapshot"):

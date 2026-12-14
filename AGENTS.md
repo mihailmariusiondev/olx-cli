@@ -1,5 +1,5 @@
 # olx-cli
-Read public OLX.ro real-estate listings and keep local price snapshots (SQLite) to diff.
+Read public OLX.ro real-estate listings and keep local price snapshots (SQLite) to diff; plus own-account chat and ad commands.
 Skill: `skill/SKILL.md`
 
 ## Commands
@@ -11,10 +11,11 @@ Skill: `skill/SKILL.md`
 | Build | `uv build` |
 
 ## Runtime
-- `uv`, Python >=3.10; dependency `Protego` (robots.txt).
+- `uv`, Python >=3.10; dependencies `Protego` (robots.txt) and `websocket-client` (`auth-login` reads the token from a Chrome tab). Account commands need `curl` with HTTP/2.
 
 ## Gotchas
 - Tests run with sockets disabled (`--disable-socket`) on synthetic responses.
 - `OLX_MAX_AGE` comes from the environment or `${XDG_CONFIG_HOME:-~/.config}/olx-cli/config`; `OLX_MIN_INTERVAL` is environment only. Cache, state and history use the other XDG dirs under `olx-cli/`.
-- Anonymous GETs only, robots.txt obeyed; exit 5 means blocked, stop and honor the cooldown.
+- Public reads are anonymous GETs with robots.txt obeyed; exit 5 means blocked, stop and honor the cooldown.
+- `src/olx_cli/account.py` is the only authenticated code: bearer from `auth-login` (`${XDG_DATA_HOME}/olx-cli/auth.json`, 0600, about 20 min), requests through `curl -K -` over HTTP/2 (urllib and httpx get a 403 from www.olx.ro/api), same `http.json` clock and cooldown as the anonymous client. Writes (`reply`, `edit-ad`) preview unless `--confirm`; never send one to test, read the preview. Tests fake `account.subprocess.run`.
 - `--live` (doctor, drift, selftest) hits the real site: manual only.

@@ -7,10 +7,10 @@ name = "olx-cli"
 version = "0.2.0"
 license = "MIT"
 license-files = ["LICENSE"]
-description = "Read-only access to public OLX.ro real estate pages."
+description = "OLX.ro real estate client: public reads plus own-account chat and ad commands."
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["Protego==0.7.0"]
+dependencies = ["Protego==0.7.0", "websocket-client==1.9.2"]
 
 [project.scripts]
 olx = "olx_cli.cli:main"

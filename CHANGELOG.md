@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Own-account commands: `auth-login`, `auth-status`, `chats`, `chat`, `reply`, `my-ads`, `my-ad`, `edit-ad` (price, description, photo order, replacement of the main photo). Writes preview unless `--confirm`. New dependency `websocket-client`; the commands call `curl` over HTTP/2.
+
 - Accept `price.regularPrice: null` (swap "Schimb" ads) instead of reporting drift; a mistyped value still exits 4.
 - Generate the command reference from CLI help and check it in CI.
 

@@ -1,7 +1,9 @@
 # OLX.ro CLI
 
 Search public Romanian real estate listings, read details and compare locally
-observed asking prices. This unofficial client uses anonymous HTTPS GETs.
+observed asking prices. This unofficial client uses anonymous HTTPS GETs for
+public pages. A second set of commands works on your own account (chat inbox,
+your ads, ad edits) with a session token copied from your signed-in browser.
 
 ## Install
 
@@ -50,6 +52,38 @@ A failed, blocked or capped search leaves the previous history intact.
 `diff` compares consecutive snapshots with the same filters and `history`
 reads local observations. Both work offline.
 
+## Your own account
+
+```sh
+olx auth-login --cdp-port 9222        # copy the token from an open, signed-in www.olx.ro tab
+olx chats --unread --json             # inbox of conversations on your ads (--buying for the others)
+olx chat "$CONVERSATION_UUID" --json  # read one conversation
+olx reply "$CONVERSATION_UUID" --text "Still available."          # preview only
+olx my-ads --status active --json     # status, expiry, views, phone reveals, messages
+olx my-ad "$AD_ID" --json             # one ad with its photo order
+olx edit-ad "$AD_ID" --price 90000 --photo-order 2,1,3            # preview only
+olx edit-ad "$AD_ID" --description-file new.txt --photo-1 main.jpg --confirm
+```
+
+`auth-login` needs Chrome started with remote debugging and a tab on www.olx.ro.
+It saves the page's access token, valid about 20 minutes, to
+`${XDG_DATA_HOME:-~/.local/share}/olx-cli/auth.json` (mode 0600). When it
+expires, run `auth-login` again; the CLI never refreshes it and never reads
+cookies or passwords. `auth-status` works offline.
+
+`reply` and `edit-ad` print the exact request and send nothing unless you pass
+`--confirm`; `--dry-run` forces the preview. `edit-ad` reads the edit form first
+(three read requests) so the preview is the complete request the site's own form sends.
+The responses of the two write requests have not been observed, so a first
+real send should be watched.
+
+The requests go through `curl` over HTTP/2, which must be installed:
+`www.olx.ro/api/` answers other TLS clients with a 403. The token reaches curl
+on stdin, never on the command line. These commands act as the signed-in
+owner, one request at a time with the shared pacing and cooldown (HTTP 403 or
+429 starts a six-hour or one-hour cooldown, exit 5). They do not read
+robots.txt, which only governs anonymous page reads.
+
 ## Configuration
 
 Environment variables override `config` at
@@ -91,7 +125,8 @@ Run `olx COMMAND --help` for flag descriptions.
 
 ```text
 usage: olx [-h] [--json] [--format {jsonl,csv}]
-       {search,detail,snapshot,diff,history,raw,doctor,drift,selftest} ...
+       {search,detail,snapshot,diff,history,raw,doctor,drift,selftest,auth-login,auth-status,chats,chat,reply,my-ads,my-ad,edit-ad}
+       ...
 ```
 
 **`search`** — find OLX listings; use --surface-min and --surface-max for area in square metres
@@ -156,6 +191,57 @@ usage: olx drift [-h] [--json] [--soft-drift] [--max-age SECONDS] [--live]
 
 ```text
 usage: olx selftest [-h] [--json] [--live]
+```
+
+**`auth-login`** — copy the signed-in OLX session token from a Chrome tab (needs --cdp-port)
+
+```text
+usage: olx auth-login [-h] [--json] --cdp-port CDP_PORT
+```
+
+**`auth-status`** — show whether a saved session token is still valid (no network)
+
+```text
+usage: olx auth-status [-h] [--json]
+```
+
+**`chats`** — list your own chat conversations (needs auth-login)
+
+```text
+usage: olx chats [-h] [--json] [--unread] [--archived] [--buying] [--offset OFFSET]
+```
+
+**`chat`** — read one of your conversations by its UUID
+
+```text
+usage: olx chat [-h] [--json] conversation
+```
+
+**`reply`** — send a chat reply; previews unless --confirm
+
+```text
+usage: olx reply [-h] [--json] --text TEXT [--confirm] [--dry-run] conversation
+```
+
+**`my-ads`** — list your own ads with status, expiry and view counts
+
+```text
+usage: olx my-ads [-h] [--json] [--status {active,waiting,unpaid,finished,moderated}] [--limit
+       LIMIT] [--offset OFFSET]
+```
+
+**`my-ad`** — read one of your own ads by numeric ID, with photo order
+
+```text
+usage: olx my-ad [-h] [--json] ad_id
+```
+
+**`edit-ad`** — change price, description or photos of your ad; previews unless --confirm
+
+```text
+usage: olx edit-ad [-h] [--json] [--price PRICE] [--description DESCRIPTION |
+       --description-file DESCRIPTION_FILE] [--photo-order PHOTO_ORDER] [--photo-1 FILE]
+       [--confirm] [--dry-run] ad_id
 ```
 
 <!-- cli-help:end -->

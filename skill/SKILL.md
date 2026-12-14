@@ -4,7 +4,7 @@ description: Use the olx CLI to search public Romanian real estate listings, rea
 ---
 
 Check `command -v olx`. If needed, install from the checkout with
-`uv tool install .`. Run `olx --json doctor`. No credentials are required. Read `olx --help` and command-specific help. Start with
+`uv tool install .`. Run `olx --json doctor`. Public reads need no credentials. Read `olx --help` and command-specific help. Start with
 a narrow public search (a town name several places share needs `--county`) and use the returned listing URL for detail. Use
 `--all --details` for a complete scoped export. If OLX imposes a cooldown,
 wait for it to expire. Run `olx selftest` for fixture-based diagnostics or
@@ -17,3 +17,10 @@ olx --json search --county Cluj --deal rent --sort price-asc --posted-since 7d
 olx detail "$OLX_LISTING_URL" --format jsonl
 olx snapshot --county Cluj
 ```
+
+Own account (chat inbox, own ads, edits): start Chrome with remote debugging, sign
+in to www.olx.ro, then `olx auth-login --cdp-port PORT` (the token lasts about 20
+minutes; repeat when `auth-status` says expired, exit 3). `chats`, `chat`, `my-ads`
+and `my-ad` read. `reply` and `edit-ad` only print the exact request until you add
+`--confirm`; show the preview to the account owner before confirming. One request
+at a time; on exit 5 wait for the cooldown.
