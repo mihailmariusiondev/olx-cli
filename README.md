@@ -70,16 +70,13 @@ olx ad-action "$AD_ID" deactivate     # activate | deactivate | finish | remove;
 
 **Login.** OLX's login pages sit behind a DataDome JavaScript challenge (plain HTTP
 gets HTTP 403 with an `x-datadome` header), so a password login needs a browser;
-this CLI cannot do it by itself. What it does without a browser is renew: after
-`auth-login --with-refresh-token` it keeps the refresh token and, whenever the
-20-minute access token is about to expire, exchanges it at `auth.olx.ro/oauth/token`
-over plain HTTP and saves the rotated token (`auth-status` shows `renews_itself`).
-Run `auth-login` against a Chrome profile that only this CLI uses: the first
-renewal invalidates the browser's own copy of the refresh token and ends that
-browser's session, so never point it at a profile you use yourself. If OLX refuses the
-refresh token (expired or revoked) or none is saved, the commands read the owner Chrome profile's
-Local Storage files (`OLX_CHROME_PROFILE`, default `~/.config/google-chrome`; no browser, no debugging port): the newest
-write-ahead-log entry of the OLX tab gives a fresh access token and its refresh token. That token is shared with the tab,
+this CLI cannot do it by itself. It reads the session from the owner Chrome profile's
+Local Storage files (`OLX_CHROME_PROFILE`, default `~/.config/google-chrome`; no browser, no debugging port):
+the newest write-ahead-log entry of the OLX tab gives a fresh access token and its refresh token.
+`auth-login` does that on demand and the account commands do it by themselves when the
+session is gone. Whenever the 20-minute access token is about to expire, the CLI exchanges the
+saved refresh token at `auth.olx.ro/oauth/token` over plain HTTP and saves the rotated token
+(`auth-status` shows `renews_itself`). The refresh token is shared with the tab,
 so if the tab or the CLI rotates it first the other copy is replayed and Auth0 revokes the whole family (both sessions end);
 each tab token is used once (its hash is kept). Chrome's compacted tables are Snappy-compressed and not read, so when the
 newest write left the log the commands exit 3: open olx.ro once in the owner Chrome. Tokens live in
@@ -214,8 +211,7 @@ usage: olx selftest [-h] [--json] [--live]
 **`auth-login`** — copy the signed-in OLX session token from the owner Chrome profile's files (the commands also do it by themselves when the session is gone)
 
 ```text
-usage: olx auth-login [-h] [--json] [--profile PROFILE] [--cdp-port CDP_PORT]
-       [--with-refresh-token]
+usage: olx auth-login [-h] [--json] [--profile PROFILE]
 ```
 
 **`auth-status`** — show whether a saved session token is still valid (no network)

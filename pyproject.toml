@@ -10,7 +10,7 @@ license-files = ["LICENSE"]
 description = "OLX.ro real estate client: public reads plus own-account chat and ad commands."
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["Protego==0.7.0", "websocket-client==1.9.2"]
+dependencies = ["Protego==0.7.0"]
 
 [project.scripts]
 olx = "olx_cli.cli:main"

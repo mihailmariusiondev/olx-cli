@@ -152,12 +152,6 @@ def parser():
             cmd.add_argument("listing_id", type=positive)
         if name in ACCOUNT:
             cmd.add_argument("--profile", help="named account (token file auth-NAME.json); default: OLX_PROFILE or the unnamed one")
-        if name == "auth-login":
-            cmd.add_argument("--cdp-port", type=positive, help="optional: take the session over a Chrome remote-debugging port with an open, signed-in www.olx.ro tab "
-                                                               "(it also removes the refresh token from the tab); without it the owner Chrome profile's files are read")
-            cmd.add_argument("--with-refresh-token", action="store_true",
-                             help="also keep the refresh token so the CLI renews itself; use a Chrome profile only this CLI uses, "
-                                  "the first renewal logs that browser's session out")
         if name == "chats":
             cmd.add_argument("--unread", action="store_true", help="only conversations with unread messages")
             cmd.add_argument("--archived", action="store_true", help="the archive instead of the inbox")
@@ -254,7 +248,7 @@ def account_command(args, client):
     cmd = args.command
     client.profile = args.profile or os.environ.get("OLX_PROFILE") or None
     if cmd == "auth-login":
-        return "ok", account.auth_login(client, args.cdp_port, args.with_refresh_token) if args.cdp_port else account.auth_from_chrome(client)
+        return "ok", account.auth_from_chrome(client)
     if cmd == "auth-status":
         return "ok", account.auth_status(client)
     if cmd == "counters":

@@ -74,38 +74,6 @@ def test_auth_status_and_expired_token(curl, capsys):
     assert curl[0] == []
 
 
-def test_auth_login_reads_chrome_tab(curl, monkeypatch, capsys):
-    page = {"type": "page", "url": "https://www.olx.ro/myaccount/", "webSocketDebuggerUrl": "ws://x"}
-
-    class Reply:
-        def read(self):
-            return json.dumps([page]).encode()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            pass
-
-    entry = {"body": {"access_token": "NEW-TOKEN"}, "expiresAt": time.time() + 1000}
-
-    class Socket:
-        def send(self, text):
-            assert "localStorage" in text
-
-        def recv(self):
-            return json.dumps({"result": {"result": {"value": json.dumps(entry)}}})
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(account, "urlopen", lambda url, timeout: Reply())
-    monkeypatch.setattr("websocket.create_connection", lambda *a, **k: Socket())
-    code, env = run_cli(capsys, "auth-login", "--cdp-port", "9999")
-    assert code == 0 and env["data"]["logged_in"]
-    assert client.json_read(account.auth_file(client.Settings.load()))["access_token"] == "NEW-TOKEN"
-
-
 def test_chats_and_chat_read(curl, capsys):
     seen, routes, _ = curl
     routes[("GET", account.CHAT + "/api/conversations")] = (200, {"data": [CONVERSATION], "metadata": {"total_elements": 1}})
@@ -312,31 +280,6 @@ def test_profiles_use_separate_token_files(curl, capsys):
     assert run_cli(capsys, "counters", "--profile", "shop")[0] == 0
     assert seen[-1]["headers"]["Authorization"] == "Bearer SHOP"
     assert run_cli(capsys, "counters", "--profile", "../x")[0] == 2
-
-
-def test_login_keeps_the_refresh_token_only_when_asked(curl, monkeypatch, capsys):
-    page = {"type": "page", "url": "https://www.olx.ro/", "webSocketDebuggerUrl": "ws://x"}
-    entry = {"body": {"access_token": "T", "refresh_token": "RT"}, "expiresAt": time.time() + 1000}
-
-    sent = []
-
-    class Reply:
-        read = staticmethod(lambda: json.dumps([page]).encode())
-        __enter__ = lambda self: self
-        __exit__ = lambda self, *a: None
-
-    class Socket:
-        send = lambda self, text: sent.append(text)
-        recv = lambda self: json.dumps({"result": {"result": {"value": json.dumps(entry)}}})
-        close = lambda self: None
-
-    monkeypatch.setattr(account, "urlopen", lambda url, timeout: Reply())
-    monkeypatch.setattr("websocket.create_connection", lambda *a, **k: Socket())
-    path = account.auth_file(client.Settings.load())
-    run_cli(capsys, "auth-login", "--cdp-port", "9")
-    assert "refresh_token" not in client.json_read(path) and "removeItem" not in sent[-1]
-    run_cli(capsys, "auth-login", "--cdp-port", "9", "--with-refresh-token")
-    assert client.json_read(path)["refresh_token"] == "RT" and "removeItem" in sent[-1]  # moved: the tab never replays it
 
 
 def test_mark_read_and_ad_action_preview_then_send(curl, capsys):

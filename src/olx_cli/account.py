@@ -1,6 +1,6 @@
 """Own-account commands: chat inbox, own ads and ad edits.
 
-The bearer token comes from a signed-in Chrome tab (`auth login`). Every write
+The bearer token comes from the owner Chrome profile's Local Storage files (`auth-login`). Every write
 previews unless --confirm. Requests go through curl over HTTP/2 because
 www.olx.ro refuses other TLS clients; the token reaches curl on stdin, never argv.
 """
@@ -15,7 +15,6 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.request import urlopen
 
 from .client import AGENT, ORIGIN, Failure, json_read, json_write, upstream, usage, utc
 
@@ -40,50 +39,6 @@ def auth_file(settings, profile=None):
     if profile and not re.fullmatch(r"[a-z0-9_-]{1,32}", profile):
         raise usage("--profile takes lowercase letters, digits, - and _.")
     return settings.data / (f"auth-{profile}.json" if profile else "auth.json")
-
-
-def auth_login(client, port, keep_refresh):
-    """Bootstrap from a signed-in Chrome tab: copy the access token (about 20 minutes) and, with keep_refresh, move the refresh token.
-    Moved, not copied: OLX's Auth0 revokes the whole token family when a rotated refresh token is replayed, so the tab must never use it again
-    (Chrome signs itself in again with its own session cookie)."""
-    settings = client.settings
-    import websocket
-    try:
-        pages = json.load(urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5))
-    except OSError:
-        raise Failure(4, "chrome_unreachable", f"No Chrome DevTools on port {port}.",
-                      "Start Chrome with remote debugging and sign in to olx.ro.") from None
-    page = next((p for p in pages if p.get("type") == "page" and p["url"].startswith(ORIGIN + "/")), None)
-    if not page:
-        raise Failure(3, "auth_required", "No open www.olx.ro tab in that Chrome.", "Open OLX, signed in, and retry.")
-    ws = websocket.create_connection(page["webSocketDebuggerUrl"], timeout=10, suppress_origin=True)
-    try:
-        ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {"returnByValue": True, "expression":
-            "(()=>{const k=Object.keys(localStorage).find(k=>k.startsWith('@@auth0spajs@@::')&&k.includes('::default::'));"
-            "return k&&localStorage[k]})()"}}))
-        value = json.loads(ws.recv()).get("result", {}).get("result", {}).get("value")
-    finally:
-        ws.close()
-    try:
-        entry = json.loads(value)
-        token, expires, refresh = entry["body"]["access_token"], entry["expiresAt"], entry["body"].get("refresh_token")
-    except (TypeError, KeyError, ValueError):
-        raise Failure(3, "auth_required", "The OLX tab holds no signed-in session.", "Sign in to olx.ro and retry.") from None
-    if expires < time.time() + 60:
-        raise Failure(3, "auth_required", "The token in the tab is about to expire.", "Reload the OLX tab and retry.")
-    saved = {"access_token": token, "expires_at": expires, "saved_utc": utc()}
-    if keep_refresh and refresh:
-        saved["refresh_token"] = refresh
-    json_write(auth_file(settings, client.profile), saved)
-    if keep_refresh and refresh:  # only once saved: drop it from the tab so the tab never replays it
-        ws = websocket.create_connection(page["webSocketDebuggerUrl"], timeout=10, suppress_origin=True)
-        try:
-            ws.send(json.dumps({"id": 2, "method": "Runtime.evaluate", "params": {"expression":
-                "Object.keys(localStorage).filter(k=>k.startsWith('@@auth0spajs@@::')&&k.includes('::default::')).forEach(k=>localStorage.removeItem(k))"}}))
-            ws.recv()
-        finally:
-            ws.close()
-    return auth_status(client)
 
 
 def auth_from_chrome(client):
