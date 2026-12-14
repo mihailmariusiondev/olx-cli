@@ -59,7 +59,7 @@ def auth_login(client, port, keep_refresh):
     try:
         ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {"returnByValue": True, "expression":
             "(()=>{const k=Object.keys(localStorage).find(k=>k.startsWith('@@auth0spajs@@::')&&k.includes('::default::'));"
-            "const v=k&&localStorage[k];" + ("k&&localStorage.removeItem(k);" if keep_refresh else "") + "return v})()"}}))
+            "return k&&localStorage[k]})()"}}))
         value = json.loads(ws.recv()).get("result", {}).get("result", {}).get("value")
     finally:
         ws.close()
@@ -74,6 +74,14 @@ def auth_login(client, port, keep_refresh):
     if keep_refresh and refresh:
         saved["refresh_token"] = refresh
     json_write(auth_file(settings, client.profile), saved)
+    if keep_refresh and refresh:  # only once saved: drop it from the tab so the tab never replays it
+        ws = websocket.create_connection(page["webSocketDebuggerUrl"], timeout=10, suppress_origin=True)
+        try:
+            ws.send(json.dumps({"id": 2, "method": "Runtime.evaluate", "params": {"expression":
+                "Object.keys(localStorage).filter(k=>k.startsWith('@@auth0spajs@@::')&&k.includes('::default::')).forEach(k=>localStorage.removeItem(k))"}}))
+            ws.recv()
+        finally:
+            ws.close()
     return auth_status(client)
 
 
@@ -90,6 +98,7 @@ def token(client):
     saved = json_read(path) or {}
     if saved.get("expires_at", 0) > time.time() + 30:
         return saved["access_token"]
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(path.with_suffix(".lock"), "w") as lock:  # two commands renewing at once would replay the same refresh token and get the family revoked
         fcntl.flock(lock, fcntl.LOCK_EX)
         return renew(client, path)
