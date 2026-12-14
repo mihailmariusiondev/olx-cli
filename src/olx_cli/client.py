@@ -9,6 +9,7 @@ import random
 import re
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +27,8 @@ MAX_BODY = 16 * 1024 * 1024
 
 
 class Failure(Exception):
+    write_happened = False  # set when the failing call was a write that may have been applied
+
     def __init__(self, exit_code, code, message, next_step, retryable=False):
         super().__init__(message)
         self.exit_code = exit_code
@@ -148,17 +151,29 @@ class Client:
     def cached(self, url):
         return json_read(self.cache_path(url))
 
-    def request(self, url, rules=None, force=False):
+    @contextmanager
+    def gate(self):
+        """One request at a time across processes: take the lock, refuse during a cooldown, yield the clock state."""
         self.settings.state.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (self.settings.state / "http.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             state = json_read(self.clock) or {}
             if time.time() < state.get("cooldown_until", 0):
-                code = state["exit_code"]
                 until = datetime.fromtimestamp(state["cooldown_until"], timezone.utc).isoformat()
-                raise Failure(code, "cooldown", f"OLX cooldown is active until {until}.",
+                raise Failure(state["exit_code"], "cooldown", f"OLX cooldown is active until {until}.",
                               "Wait for the cooldown to expire.", True)
+            yield state
 
+    def pause(self, state, delay):
+        if state.get("last"):
+            time.sleep(max(0, state["last"] + delay - time.time()))
+
+    def stamp(self, state, **cooldown):
+        state.update(last=time.time(), **cooldown)
+        json_write(self.clock, state)
+
+    def request(self, url, rules=None, force=False):
+        with self.gate() as state:
             if rules is not None and not rules.can_fetch(url, PRODUCT):
                 raise Failure(5, "robots_disallowed", "OLX robots.txt disallows this URL.",
                               "Use an allowed public OLX page.")
@@ -169,8 +184,7 @@ class Client:
                 return cached["status"], cached["body"], cached["retrieved_utc"], None
 
             delay = max(0, rules.crawl_delay(PRODUCT) or 0) if rules else 0
-            if state.get("last"):
-                time.sleep(max(0, state["last"] + max(delay, self.interval, random.uniform(1, 2)) - time.time()))
+            self.pause(state, max(delay, self.interval, random.uniform(1, 2)))
             self.requests += 1
             try:
                 try:
@@ -189,8 +203,7 @@ class Client:
                 raise Failure(4, "network", f"OLX request failed ({type(error).__name__}).",
                               "Check connectivity before trying again.", True) from None
             finally:
-                state["last"] = time.time()
-                json_write(self.clock, state)
+                self.stamp(state)
 
             challenge = headers.get("cf-mitigated", "").lower() == "challenge" or bool(re.search(
                 r"<title[^>]*>\s*(?:just a moment|access denied|robot check|captcha)|"
@@ -201,8 +214,7 @@ class Client:
                 code = 5 if status in (403, 429) or challenge else 4
                 default = 3600 if status == 429 else (21600 if code == 5 else 60)
                 wait = retry_after(headers.get("Retry-After"), default)
-                state.update(cooldown_until=time.time() + wait, exit_code=code)
-                json_write(self.clock, state)
+                self.stamp(state, cooldown_until=time.time() + wait, exit_code=code)
                 raise Failure(code, "blocked" if code == 5 else "upstream",
                               f"OLX returned HTTP {status}" + (" with a challenge." if challenge else "."),
                               "Wait for the cooldown to expire.", True)

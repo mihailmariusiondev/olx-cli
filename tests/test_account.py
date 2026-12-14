@@ -1,6 +1,7 @@
 """Own-account commands against synthetic responses; curl is replaced, sockets stay disabled."""
 import json
 import re
+import subprocess
 import time
 
 import pytest
@@ -40,7 +41,8 @@ def curl(tmp_path, monkeypatch):
 
     class Done:
         def __init__(self, status, body):
-            self.stdout = (json.dumps(body) if body is not None else "").encode() + b"\n" + str(status).encode()
+            text = body if isinstance(body, str) else json.dumps(body) if body is not None else ""
+            self.stdout = text.encode() + b"\n" + str(status).encode()
 
     def run(argv, input, capture_output, timeout):
         assert argv == ["curl", "-K", "-"]  # secrets travel on stdin only
@@ -213,3 +215,63 @@ def test_expired_session_is_exit_3(curl, capsys):
     seen, routes, _ = curl
     routes[("GET", f"{account.CHAT}/api/conversations")] = (401, None)
     assert run_cli(capsys, "chats")[0] == 3
+
+
+def png(tmp_path):
+    path = tmp_path / "p.png"
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (640).to_bytes(4, "big") + (480).to_bytes(4, "big") + b"\0" * 8)
+    return path
+
+
+def test_failed_write_after_sending_is_flagged(curl, capsys):
+    seen, routes, _ = curl
+    url = ("POST", f"{account.CHAT}/api/conversations/{CONV}/messages")
+    for reply in ((200, "<html>not json</html>"), (0, None), (502, None), (302, None)):
+        routes[url] = reply
+        code, env = run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")
+        assert code != 0 and env["error"]["write_happened"] is True and env["error"]["retryable"] is False, reply
+        assert "may have been applied" in env["error"]["next_step"]
+
+    def timeout(request):
+        raise subprocess.TimeoutExpired("curl", 90)
+    routes[url] = timeout
+    code, env = run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")
+    assert (code, env["error"]["code"], env["error"]["write_happened"]) == (4, "network", True)
+    routes[url] = (400, {"error": "bad"})  # refused outright: nothing was applied
+    code, env = run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")
+    assert (env["error"]["code"], env["error"]["write_happened"]) == ("rejected", False)
+    routes[url] = (403, None)
+    assert run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")[1]["error"]["write_happened"] is False
+
+
+def test_redirect_on_put_is_not_success(curl, capsys):
+    seen, routes, _ = curl
+    edit_routes(routes)
+    routes[("PUT", f"{account.POSTING}/api/v2/offers/900")] = (302, None)
+    code, env = run_cli(capsys, "edit-ad", "900", "--price", "1", "--confirm")
+    assert (code, env["error"]["code"], env["error"]["write_happened"]) == (4, "unexpected_status", True)
+
+
+def test_photo_one_on_an_ad_without_photos(curl, tmp_path, capsys):
+    seen, routes, _ = curl
+    edit_routes(routes)
+    routes[("GET", f"{client.ORIGIN}/api/v1/offers/900/posting-view/")] = (200, {"data": {**VIEW, "images": []}})
+    code, env = run_cli(capsys, "edit-ad", "900", "--photo-1", str(png(tmp_path)))
+    assert code == 0 and len(env["data"]["requests"][-1]["body"]["images"]) == 1
+
+
+def test_confirmed_photo_path_uploads_then_puts(curl, tmp_path, capsys, monkeypatch):
+    seen, routes, _ = curl
+    edit_routes(routes)
+    routes[("POST", client.ORIGIN + "/api/v1/apollo/token")] = (200, {"data": {"token": "APOLLO-TOKEN", "expiry": "1"}})
+    routes[("POST", account.APOLLO)] = (200, {"data": {"filename": "uploaded-RO"}})
+    code, env = run_cli(capsys, "edit-ad", "900", "--photo-1", str(png(tmp_path)), "--confirm")
+    assert env["outcome"] == "sent"
+    writes = [(s["method"], s["url"]) for s in seen if not (s["method"] == "GET" or s["url"] == account.GRAPHQL)]
+    assert writes == [("POST", client.ORIGIN + "/api/v1/apollo/token"), ("POST", account.APOLLO),
+                      ("PUT", account.POSTING + "/api/v2/offers/900")]
+    upload = next(s for s in seen if s["url"] == account.APOLLO)
+    assert upload["headers"]["Authorization"] == "Bearer APOLLO-TOKEN" and upload["headers"]["Content-Type"] == "image/png"
+    images = seen[-1]["body"]["images"]
+    assert images[0]["filename"] == "uploaded-RO" and images[0]["url"].endswith("/uploaded-RO/image")
+    assert [i["filename"] for i in images[1:]] == ["f2-RO"]

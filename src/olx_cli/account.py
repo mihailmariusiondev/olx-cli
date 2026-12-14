@@ -4,7 +4,6 @@ The bearer token comes from a signed-in Chrome tab (`auth login`). Every write
 previews unless --confirm. Requests go through curl over HTTP/2 because
 www.olx.ro refuses other TLS clients; the token reaches curl on stdin, never argv.
 """
-import fcntl
 import json
 import os
 import struct
@@ -96,29 +95,19 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None):
     if raw is not None:
         config += f"data-binary = {quote('@' + str(raw))}\n"
     config += 'write-out = "\\n%{http_code}"\n'
-    settings.state.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (settings.state / "http.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        state = json_read(client.clock) or {}
-        if time.time() < state.get("cooldown_until", 0):
-            until = datetime.fromtimestamp(state["cooldown_until"], timezone.utc).isoformat()
-            raise Failure(state["exit_code"], "cooldown", f"OLX cooldown is active until {until}.",
-                          "Wait for the cooldown to expire.", True)
-        if state.get("last"):
-            time.sleep(max(0, state["last"] + max(client.interval, 2) - time.time()))
+    with client.gate() as state:
+        client.pause(state, max(client.interval, 2))
         try:
             done = subprocess.run(["curl", "-K", "-"], input=config.encode(), capture_output=True, timeout=90)
         except (OSError, subprocess.TimeoutExpired):
             raise Failure(4, "network", "OLX request failed.", "Check connectivity and that curl is installed.", True) from None
         finally:
-            state["last"] = time.time()
-            json_write(client.clock, state)
+            client.stamp(state)
         client.requests += 1
         text, _, code = done.stdout.rpartition(b"\n")
         status = int(code or 0)
         if status in (403, 429):
-            state.update(cooldown_until=time.time() + (3600 if status == 429 else 21600), exit_code=5)
-            json_write(client.clock, state)
+            client.stamp(state, cooldown_until=time.time() + (3600 if status == 429 else 21600), exit_code=5)
             raise Failure(5, "blocked", f"OLX returned HTTP {status}.", "Wait for the cooldown to expire.", True)
     if status == 401:
         raise Failure(3, "auth_required", "OLX rejected the session token.", "Run: olx auth login --cdp-port PORT")
@@ -131,10 +120,23 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None):
 
 
 def check(status, body, what):
-    if status >= 400:
+    if not 200 <= status < 300:
         detail = json.dumps(body, ensure_ascii=False)[:300] if body else ""
-        raise upstream("rejected", f"OLX refused {what} (HTTP {status}) {detail}".strip())
+        raise upstream("rejected" if status >= 400 else "unexpected_status", f"OLX refused {what} (HTTP {status}) {detail}".strip())
     return body
+
+
+def write(client, method, url, headers, body, what):
+    """The one call that changes the account. If it fails after the request may have left, flag it so nobody retries blindly."""
+    try:
+        status, reply = call(client, method, url, headers, body)
+        check(status, reply, what)
+    except Failure as exc:
+        if exc.code in ("network", "upstream", "shape_changed", "unexpected_status"):
+            exc.write_happened, exc.retryable = True, False
+            exc.next_step = f"The {what} may have been applied: read it back before sending again."
+        raise
+    return status
 
 
 def graphql(client, name, query, variables):
@@ -238,10 +240,10 @@ def image_entry(filename, width, height):
 
 
 def edit_plan(client, ad_id, price, description, order, photo):
-    """Build the exact edit request (reads only). Returns (plan, photo file or None), or (None, None) for an unknown ad."""
+    """Build the exact edit request (reads only): the list of requests, or None for an unknown ad."""
     view = posting_view(client, ad_id)
     if view is None:
-        return None, None
+        return None
     status, me = call(client, "GET", f"{ORIGIN}/api/v1/users/me/", {"Version": "v1.19"})
     email = check(status, me, "the profile")["data"]["email"]
     reposting = graphql(client, "AdRepostingStatus", "query AdRepostingStatus($adId:String!){myAds{ad(adId:$adId){id reposting}}}",
@@ -257,7 +259,7 @@ def edit_plan(client, ad_id, price, description, order, photo):
         plan = [{"method": "POST", "url": f"{ORIGIN}/api/v1/apollo/token", "headers": {}, "body": None},
                 {"method": "POST", "url": APOLLO, "headers": {"Authorization": "Bearer <apollo token>", "Expires": "<now+6h>",
                  "Content-Type": "<file type>"}, "body": f"<bytes of {Path(photo).name}>"}]
-        images[0] = image_entry("<filename from the upload>", width, height)
+        images[:1] = [image_entry("<filename from the upload>", width, height)]
     params = dict(view["parameters"])
     if price is not None:
         params["price"] = {**params["price"], "price": str(price)}
@@ -272,7 +274,7 @@ def edit_plan(client, ad_id, price, description, order, photo):
     plan.append({"method": "PUT", "url": f"{POSTING}/api/v2/offers/{ad_id}", "body": body, "headers": {
         "X-Client": "DESKTOP", "X-Platform": "d", "X-Platform-Type": "mobile-html5", "Accept-Language": "ro",
         "postingId": str(uuid.uuid4())}})
-    return plan, photo
+    return plan
 
 
 def run_plan(client, plan, photo):
@@ -290,10 +292,9 @@ def run_plan(client, plan, photo):
         sent += [{"step": "apollo token", "status": 200}, {"step": "photo upload", "status": status}]
     put = plan[-1]
     if filename:
-        put["body"]["images"][0]["filename"] = filename
-        put["body"]["images"][0]["url"] = image_entry(filename, 0, 0)["url"]
-    status, body = call(client, "PUT", put["url"], put["headers"], put["body"])
-    check(status, body, "the edit")
+        image = put["body"]["images"][0]
+        image["filename"], image["url"] = filename, image_entry(filename, 0, 0)["url"]
+    status = write(client, "PUT", put["url"], put["headers"], put["body"], "edit")
     sent.append({"step": "edit", "status": status})
     return {"sent": sent}
 
@@ -304,6 +305,5 @@ def preview(plan):
 
 def send_reply(client, plan):
     step = plan[0]
-    status, body = call(client, step["method"], step["url"], step["headers"], step["body"])
-    check(status, body, "the message")
+    status = write(client, step["method"], step["url"], step["headers"], step["body"], "message")
     return {"sent": [{"step": "reply", "status": status, "message_id": step["body"]["message"]["message_id"]}]}

@@ -265,12 +265,12 @@ def account_command(args, client):
             text = open(args.description_file, encoding="utf-8").read().strip()
         if args.price is None and text is None and not args.photo_order and not args.photo_1:
             raise usage("Give at least one of --price, --description, --description-file, --photo-order, --photo-1.")
-        plan, photo = account.edit_plan(client, args.ad_id, args.price, text, args.photo_order, args.photo_1)
+        plan = account.edit_plan(client, args.ad_id, args.price, text, args.photo_order, args.photo_1)
         if plan is None:
             return "not_found", None
         if not args.confirm or args.dry_run:
             return account.preview(plan)
-        return "sent", account.run_plan(client, plan, photo)
+        return "sent", account.run_plan(client, plan, args.photo_1)
     return ("ok" if data else "not_found"), data
 
 
@@ -368,7 +368,7 @@ def main(argv=None):
         result = {"schema_version": 2, "ok": False, "outcome": "usage" if error.code == "usage" else "error", "exit_code": error.exit_code,
                   "data": {"metrics": progress} if client else None, "error": {
                       "code": error.code, "message": str(error), "retryable": error.retryable,
-                      "write_happened": False, "next_step": error.next_step}}
+                      "write_happened": error.write_happened, "next_step": error.next_step}}
         print(json.dumps(result, ensure_ascii=False) if json_mode else f"{error.code}: {error}",
               file=sys.stdout if json_mode else sys.stderr)
         return error.exit_code

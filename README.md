@@ -74,8 +74,11 @@ cookies or passwords. `auth-status` works offline.
 `reply` and `edit-ad` print the exact request and send nothing unless you pass
 `--confirm`; `--dry-run` forces the preview. `edit-ad` reads the edit form first
 (three read requests) so the preview is the complete request the site's own form sends.
-The responses of the two write requests have not been observed, so a first
-real send should be watched.
+The responses of the two write requests have not been observed, and the photo
+upload (`--photo-1`) was never observed live, so a first real send should be
+watched. If a write fails after it may have left (timeout, unreadable or
+redirect reply), the error has `write_happened: true`: read the ad or
+conversation back before sending again.
 
 The requests go through `curl` over HTTP/2, which must be installed:
 `www.olx.ro/api/` answers other TLS clients with a 403. The token reaches curl
