@@ -1,6 +1,6 @@
 ---
 name: olx-cli
-description: Use the olx CLI to search public Romanian real estate listings, read listing details, export rows, or compare observed asking prices.
+description: "Use for any OLX.ro task: search real-estate listings (apartament, casa, teren), read one, take price snapshots, manage my ads and chats. The olx CLI does it with no browser, so never open olx.ro in Chrome for these."
 ---
 
 Check `command -v olx`. If needed, install from the checkout with
@@ -25,3 +25,10 @@ browserless first login. Exit 3 means log in again. `counters`, `chats`, `chat`,
 `my-ads` and `my-ad` read. `reply`, `mark-read`, `edit-ad` and `ad-action` only print
 the exact request until you add `--confirm`; show the preview to the account owner
 before confirming. One request at a time; on exit 5 wait for the cooldown.
+
+## Traps
+
+- Pipes: `set -o pipefail` first, or the exit code you see is the pipe's, not the CLI's. Never `| head -c N` on JSON (it cuts the envelope mid-object): use `--json | jq '...'` or the limit flag (`--limit N`).
+- Exit codes: 0 ok (empty or not found too), 1 local failure, 2 usage, 3 login needed, 4 upstream down or page shape changed, 5 blocked or robots.txt (stop, never loop). Read `ok`, `outcome`, `exit_code` and the `next_step` hint of the JSON envelope, not the message text.
+- Search flags match the sibling CLIs (storia, publi24, imobiliare): `olx --json search --county Cluj --deal rent --kind apartments --price-max 500 --limit 5`; `--transaction`, `--property`, `--estate`, `--category`, `--max-price`, `--amount`, `--all-pages` are accepted aliases. `--fields id,price` trims each row. A wrong flag exits 2 with the corrected command in `error.next_step`.
+- `olx --json detail LISTING_URL` reads one listing; `olx --json my-ads` and `chats` need the login (exit 3 = log in again). Writes (`reply`, `edit-ad`, `ad-action`) preview until `--confirm`.
