@@ -90,7 +90,7 @@ def test_doctor_and_drift(setup, capsys):
 
 def test_search_detail_cache_and_filters(setup, capsys):
     _, calls, _ = setup
-    assert cli.main(["--json", "search", "--county", "Sibiu", "--city", "Sibiu", "--details",
+    assert cli.main(["--json", "search", "--city", "Sibiu", "--details",
                      "--price-min", "70000", "--price-max", "80000", "--currency", "eur",
                      "--rooms", "2", "--surface-min", "52", "--floor", "parter", "--seller", "private"]) == 0
     data = envelope(capsys)["data"]
@@ -279,7 +279,30 @@ def test_shared_city_name_resolves_inside_the_county(setup, capsys):
     routes[county] = routes[county.replace("sibiu-judet", "sibiu_33555")] = html(fixture["search"])
     assert cli.main(["--json", "search", "--county", "Sibiu", "--city", "Sibiu"]) == 0
     assert len(envelope(capsys)["data"]["items"]) == 1
-    assert calls[-2:] == [county, county.replace("sibiu-judet", "sibiu_33555")]
+    resolved = county.replace("sibiu-judet", "sibiu_33555")
+    assert calls == [client.ROBOTS, county, resolved]  # the bare name's page is never read
+    calls.clear()
+    assert cli.main(["--json", "search", "--county", "Sibiu", "--city", "Sibiu", "--fresh"]) == 0
+    assert calls == [county, resolved] and envelope(capsys)["data"]["metrics"]["requests"] == 2  # robots.txt is read once a day, not once per cache window
+
+
+def test_robots_is_read_once_a_day_not_once_per_cache_window(setup, capsys):
+    _, calls, _ = setup
+    assert cli.main(["--json", "search", "--city", "Sibiu"]) == 0 and calls == [client.ROBOTS, ROUTE]
+    capsys.readouterr()
+    path = client.Client(client.Settings.load()).cache_path(client.ROBOTS)
+    cached = json.loads(path.read_text())
+    path.write_text(json.dumps({**cached, "fetched": cached["fetched"] - 7200}))  # older than OLX_MAX_AGE (1 h), younger than a day
+    assert cli.main(["--json", "search", "--city", "Sibiu", "--fresh"]) == 0 and calls == [client.ROBOTS, ROUTE, ROUTE]
+
+
+def test_county_page_without_the_town_falls_back_to_the_bare_name(setup, capsys):
+    routes, calls, fixture = setup
+    county = client.ORIGIN + "/imobiliare/apartamente-garsoniere-de-vanzare/alba-judet/"
+    routes[county] = html(fixture["search"])  # no listing of this town there
+    assert cli.main(["--json", "search", "--county", "Alba", "--city", "Sibiu"]) == 2
+    assert calls == [client.ROBOTS, county, ROUTE]  # then the bare name's page, which is not Alba's either
+    assert envelope(capsys)["error"]["code"] == "usage"
 
 
 @pytest.mark.parametrize(("reply", "status", "code", "step"), [
@@ -572,7 +595,7 @@ def test_usage_errors_name_the_bad_word_and_the_fix(setup, capsys):
 
 def test_sibling_spellings_are_aliases(setup, capsys):
     _, calls, _ = setup
-    assert cli.main(["--json", "search", "--transaction", "sale", "--kind", "apartments", "--county", "Sibiu", "--city", "Sibiu",
+    assert cli.main(["--json", "search", "--transaction", "sale", "--kind", "apartments", "--city", "Sibiu",
                      "--min-price", "70000", "--max-price", "80000", "--min-surface", "52", "--amount", "5"]) == 0
     assert len(envelope(capsys)["data"]["items"]) == 1
     assert cli.parser().parse_args(["search", "--estate", "houses"]).property == "house"
@@ -582,10 +605,10 @@ def test_sibling_spellings_are_aliases(setup, capsys):
 
 def test_fields_projection_and_truncated(setup, capsys):
     _, calls, _ = setup
-    assert cli.main(["--json", "search", "--county", "Sibiu", "--city", "Sibiu", "--fields", "id,price"]) == 0
+    assert cli.main(["--json", "search", "--city", "Sibiu", "--fields", "id,price"]) == 0
     data = envelope(capsys)["data"]
     assert set(data["items"][0]) == {"id", "price"} and data["truncated"] is False
-    assert cli.main(["--json", "search", "--county", "Sibiu", "--city", "Sibiu", "--fields", "prise"]) == 2
+    assert cli.main(["--json", "search", "--city", "Sibiu", "--fields", "prise"]) == 2
     error = envelope(capsys)["error"]
     assert "'prise'" in error["message"] and "Did you mean 'price'?" in error["next_step"]
 

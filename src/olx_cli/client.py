@@ -184,7 +184,7 @@ class Client:
                 raise Failure(5, "robots_disallowed", "OLX robots.txt disallows this URL.",
                               "Use an allowed public OLX page.")
             cached = self.cached(url)
-            max_age = min(self.settings.max_age, 86400) if url == ROBOTS else self.settings.max_age
+            max_age = 86400 if url == ROBOTS and self.settings.max_age else self.settings.max_age  # robots.txt: one read a day (RFC 9309 allows a day), not one per cache window
             if cached and not force and max_age and time.time() - cached["fetched"] < max_age:
                 self.cache_hits += 1
                 return cached["status"], cached["body"], cached["retrieved_utc"], None

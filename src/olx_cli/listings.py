@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from urllib.parse import urlencode, urlsplit
 
-from .client import ORIGIN, eligible, upstream, usage
+from .client import ORIGIN, Failure, eligible, upstream, usage
 from .schema import drift, validate
 
 CATEGORIES = {
@@ -301,8 +301,15 @@ def search(client, query, limit, cursor, with_details, progress, sort=None, post
     next_cursor = None
     location_identity = None
     capped = False
-    resolved = bool(re.search(r"_\d+$", query.city))  # a slug_ID is already exact
     start = client.requests
+    if query.city and query.county and not re.search(r"_\d+$", query.city):  # a slug_ID is already exact
+        # An explicit county means the name is shared: resolve it inside the county first (the web picks county, then town). The bare name's page
+        # would be another county's, one wasted read. A town missing from the county's first page keeps the bare slug (it may still be unique).
+        try:
+            query = replace(query, city=county_city(client, query))
+        except Failure as error:
+            if error.exit_code != 2:
+                raise
     while True:
         if client.requests - start >= budget:
             next_cursor = f"{fingerprint}:{page_n}:{index}"
@@ -326,10 +333,6 @@ def search(client, query, limit, cursor, with_details, progress, sort=None, post
         region = (names.get("location") or {}).get("region") or {}
         region_slug = slug(region.get("normalized_name")).removesuffix("-judet")
         if (query.city and not select.get("city_id")) or (query.county and query.county != region_slug):
-            if page_n == 1 and query.city and query.county and not resolved:
-                resolved = True
-                query = replace(query, city=county_city(client, query))  # a shared name: OLX resolved another county's town
-                continue
             raise usage("OLX did not resolve this location. Use the city slug or slug_ID from OLX.")
         identity = (select.get("region_id"), select.get("city_id"))
         category = categories.get(str(listing.get("categoryId"))) or {}

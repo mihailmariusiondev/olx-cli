@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `search --county X --city Y` resolves the town inside the county first (the county page, then the town's `slug_ID` page) instead of reading the bare name's page, which was often another county's, before the same two reads: 3 page reads became 2. When the county's first page shows no listing of that town the bare name is still tried. `robots.txt` is now cached for a day (RFC 9309's limit) instead of for `OLX_MAX_AGE`.
+
 - Rule 16 request budget: `search` and `snapshot` stop after 20 network requests per run (200 with `--all`, and for `snapshot`), detail pages included, and return `next_cursor` with `truncated`. `--details` is read inside that budget, one row at a time, so a cut run returns only rows that have their detail. A snapshot cut by the budget is not saved (`snapshot_id` null, a warning). New `--dry-run` on both prints `estimated_requests` and `max_requests` without a request.
 
 - Account pages as commands (`docs/COVERAGE.md` maps every site feature): `profile`, `contact-details`, `wallet`, `packages`, `notification-settings` (`--set KEY=0|1` previews unless `--confirm`), `connected-apps`, `invoice-data`, `gdpr-requests`, `seller-type`, `tax-status`, `kyc`, and the bounded lists `saved-searches`, `favorites`, `payments`, `invoices`, `orders`, `notifications`, `ratings` (`--limit`, `--offset`, `next_cursor`). New public read `seller` for `/oferte/user/<slug>/`.
