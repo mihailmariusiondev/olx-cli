@@ -190,6 +190,26 @@ def detail(client, url):
     return normalize(ad, categories, page, detailed=True), build
 
 
+def seller(client, user, page_n):
+    """A seller's public ad page (every category: the page has no category filter): the seller card and one page of ad rows."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", user):
+        raise usage("The seller slug is the part after /oferte/user/ in the seller's page URL.")
+    page = client.get(f"{ORIGIN}/oferte/user/{user}/" + (f"?page={page_n}" if page_n > 1 else ""))
+    if page is None:
+        return None
+    matched = STATE.search(page.body)
+    try:
+        state = json.loads(json.loads(matched[1]))
+        card, listing, categories = state["userListing"]["seller"]["data"], state["userListing"]["userListing"], state["categories"]["list"]
+        rows = [normalize(ad, categories, page) for ad in listing["ads"]]
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        raise drift(client.command, "state", "has no readable seller listing") from None
+    more = page_n < listing["totalPages"]
+    return {"seller": {key: card.get(key) for key in ("id", "name", "created", "is_business", "last_seen", "user_ads_url", "type")},
+            "items": rows, "total": listing["totalElements"], "page": page_n, "pages": listing["totalPages"],
+            "truncated": more, "next_cursor": page_n + 1 if more else None}
+
+
 @dataclass(frozen=True)
 class Search:
     category: str

@@ -25,8 +25,8 @@ EXIT_CODES = {
 }
 
 
-EXPORT_COMMANDS = ("search", "snapshot", "detail", "diff", "history")
-LISTS = ("search", "snapshot", "diff", "history", "chats", "my-ads")
+EXPORT_COMMANDS = ("search", "snapshot", "detail", "diff", "history", "seller")
+LISTS = ("search", "snapshot", "diff", "history", "seller", "chats", "my-ads", "saved-searches", "favorites", "payments", "invoices", "orders", "notifications", "ratings")
 FORMAT_HELP = "export rows directly as CSV or JSON Lines; omit --json when exporting"
 
 
@@ -106,6 +106,13 @@ def kind(text):
     return KINDS.get(text, text)
 
 
+def setting(text):
+    key, _, value = text.partition("=")
+    if not key or value not in ("0", "1"):
+        raise argparse.ArgumentTypeError("expected KEY=0 or KEY=1")
+    return key, value
+
+
 def fields(text):
     return [f for f in text.split(",") if f]
 
@@ -136,6 +143,7 @@ def parser():
         "diff": "compare a local snapshot with the previous one for the same search",
         "history": "show all local price observations for one numeric listing ID",
         "raw": "GET the original body of an allowed OLX real estate page",
+        "seller": "a seller's public ad page by slug (the part after /oferte/user/): seller card and one page of ads",
         "doctor": "inspect local configuration, robots.txt and HTTP state",
         "drift": "check packaged page shapes and optionally verify against OLX",
         "selftest": "exercise read commands on fixtures or on public OLX pages",
@@ -150,6 +158,24 @@ def parser():
         "my-ads": "list your own ads with status, expiry and view counts",
         "my-ad": "read one of your own ads by numeric ID, with photo order",
         "edit-ad": "change price, description or photos of your ad; previews unless --confirm",
+        "profile": "your account profile (name, ids, business flag)",
+        "contact-details": "the contact details your ads use (name, phone, city)",
+        "wallet": "wallet, bonus points and refund balances",
+        "packages": "your bought ad packages with slots left and expiry",
+        "notification-settings": "read your e-mail and push notification settings; --set KEY=0|1 changes them (previews unless --confirm)",
+        "connected-apps": "apps connected to your account",
+        "invoice-data": "your saved invoicing data",
+        "gdpr-requests": "your data-download and forget requests",
+        "seller-type": "private or business seller status and posting permission",
+        "tax-status": "DAC7 tax-reporting status of your account",
+        "kyc": "identity (KYC) verification status for payments",
+        "saved-searches": "your saved searches",
+        "favorites": "your saved (observed) ads",
+        "payments": "your payment history",
+        "invoices": "your invoices with their download links",
+        "orders": "OLX Delivery orders, as buyer (purchases) or seller (sales)",
+        "notifications": "your notification-hub entries and the new-notification count",
+        "ratings": "your ratings: counters, pending to give, or given",
     }
     for name, desc in descriptions.items():
         cmd = sub.add_parser(name, description=desc, help=desc)
@@ -186,6 +212,10 @@ def parser():
             cmd.add_argument("--sort", choices=tuple(listings.SORTS), help="OLX's own order: price-asc, price-desc or newest (default: OLX relevance)")
             cmd.add_argument("--posted-since", type=since, metavar="DATE|Nd",
                              help="only listings first published on or after DATE (YYYY-MM-DD) or in the last N days (e.g. 7d)")
+        if name == "seller":
+            cmd.add_argument("user", help="seller slug: the part after /oferte/user/ in the seller page URL")
+            cmd.add_argument("--page", "--cursor", type=positive, default=1, help="page number (10 ads per page); next_cursor is the next one")
+            cmd.add_argument("--limit", "--amount", "--count", "--max", type=positive, default=10, help="rows to keep of the page (default 10, the site's page size)")
         if name in ("detail", "raw"):
             cmd.add_argument("url", help="same-origin public HTTPS URL or /path for raw")
         if name == "diff":
@@ -221,7 +251,16 @@ def parser():
             text.add_argument("--description-file", help="read the new description from a file")
             cmd.add_argument("--photo-order", type=order, help="new photo order as 1-based positions, for example 2,1,3")
             cmd.add_argument("--photo-1", metavar="FILE", help="replace the main photo with this JPEG or PNG")
-        if name in ("reply", "edit-ad", "mark-read", "ad-action"):
+        if name in LISTINGS:
+            cmd.add_argument("--limit", "--amount", "--count", "--max", type=positive, default=50, help="rows to return (default 50)")
+            cmd.add_argument("--offset", "--cursor", type=nonnegative_int, default=0, help="rows to skip; take next_cursor from the previous reply")
+        if name == "orders":
+            cmd.add_argument("--side", choices=account.ORDER_SIDES, default="purchases", help="purchases (you buy) or sales (you sell)")
+        if name == "ratings":
+            cmd.add_argument("--tab", choices=tuple(account.RATING_TABS), default="counters")
+        if name == "notification-settings":
+            cmd.add_argument("--set", action="append", default=[], metavar="KEY=0|1", type=setting, help="change one setting; repeatable")
+        if name in ("reply", "edit-ad", "mark-read", "ad-action", "notification-settings"):
             cmd.add_argument("--confirm", action="store_true", help="really send; without it the exact request is only printed")
             cmd.add_argument("--dry-run", action="store_true", help="print the request even with --confirm")
         if name in ("doctor", "drift", "selftest"):
@@ -285,7 +324,9 @@ def drift(client, live):
                          for access in ("implemented", "account", "robots_disallowed", "evidence_only")}}
 
 
-ACCOUNT = ("auth-login", "auth-status", "chats", "chat", "reply", "counters", "mark-read", "ad-action", "my-ads", "my-ad", "edit-ad")
+LISTINGS = ("saved-searches", "favorites", "payments", "invoices", "orders", "notifications", "ratings")
+ACCOUNT = ("auth-login", "auth-status", "chats", "chat", "reply", "counters", "mark-read", "ad-action", "my-ads", "my-ad", "edit-ad",
+           *account.PLAIN, *LISTINGS)
 
 
 def account_command(args, client):
@@ -305,6 +346,15 @@ def account_command(args, client):
         data = account.ads(client, args.status, args.limit, args.offset)
     elif cmd == "my-ad":
         data = account.ad(client, args.ad_id)
+    elif cmd in account.PLAIN and not (cmd == "notification-settings" and args.set):
+        data = account.plain(client, cmd)
+    elif cmd == "notification-settings":
+        plan = account.settings_plan(client, dict(args.set))
+        if not args.confirm or args.dry_run:
+            return account.preview(plan)
+        return "sent", account.send_one(client, plan, "settings change", cmd)
+    elif cmd in LISTINGS:
+        data = account.listing(client, cmd, args)
     elif cmd in ("mark-read", "ad-action"):
         plan = account.mark_read_plan(args.conversation) if cmd == "mark-read" else account.action_plan(args.ad_id, args.action)
         if not args.confirm or args.dry_run:
@@ -356,6 +406,11 @@ def execute(args, client, progress):
             data.update(history.save(path, query, data["items"]))
         data["truncated"] = bool(data["next_cursor"])
         return "ok" if data["items"] else "empty", data
+    if args.command == "seller":
+        data = listings.seller(client, args.user, args.page)
+        if data:
+            data["items"] = data["items"][:args.limit]
+        return ("ok" if data and data["items"] else "empty" if data else "not_found"), data
     if args.command == "detail":
         row, build = listings.detail(client, args.url)
         progress["details"] = int(row is not None)
@@ -423,7 +478,7 @@ def main(argv=None):
                         or (args.command == "drift" and args.live),
                         args.command, nonnegative(os.environ.get("OLX_MIN_INTERVAL", "0")))
         outcome, data = execute(args, client, progress)
-        if getattr(args, "fields", None) and isinstance(data, dict):
+        if getattr(args, "fields", None) and isinstance(data, dict) and "items" in data:
             data["items"] = project(data["items"], args.fields)
     except argparse.ArgumentTypeError as exc:
         error = usage(f"OLX_MIN_INTERVAL: {exc}.")

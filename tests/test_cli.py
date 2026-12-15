@@ -78,7 +78,7 @@ def test_doctor_and_drift(setup, capsys):
     assert (doc["auth_source"], doc["secret_names"], doc["robots"]["status"]) == ("none", [], "not_cached")
     assert set(doc["exit_codes"]) == set("012345")
     assert cli.main(["drift", "--json"]) == 0
-    assert envelope(capsys)["data"]["coverage"]["implemented"] == 3
+    assert envelope(capsys)["data"]["coverage"]["implemented"] == 4
     assert not calls
     assert cli.main(["doctor", "--live", "--json"]) == 0
     assert envelope(capsys)["data"]["robots"]["api_allowed"] is False
@@ -588,3 +588,25 @@ def test_fields_projection_and_truncated(setup, capsys):
     assert cli.main(["--json", "search", "--county", "Sibiu", "--city", "Sibiu", "--fields", "prise"]) == 2
     error = envelope(capsys)["error"]
     assert "'prise'" in error["message"] and "Did you mean 'price'?" in error["next_step"]
+
+
+def test_seller_page_reads_card_and_ads(setup, capsys):
+    routes, calls, fixture = setup
+    ads = fixture["search"]["listing"]["listing"]["ads"]
+    state = {"categories": fixture["search"]["categories"],
+             "userListing": {"seller": {"data": {"id": 5, "name": "Agent", "is_business": True, "user_ads_url": "https://www.olx.ro/oferte/user/AbC12/", "extra": 1}},
+                             "userListing": {"pageNumber": 1, "totalElements": 25, "totalPages": 3, "ads": ads}}}
+    routes[client.ORIGIN + "/oferte/user/AbC12/"] = html(state)
+    routes[client.ORIGIN + "/oferte/user/AbC12/?page=2"] = html(state)
+    assert cli.main(["--json", "seller", "AbC12"]) == 0
+    data = envelope(capsys)["data"]
+    assert data["seller"] == {"id": 5, "name": "Agent", "created": None, "is_business": True, "last_seen": None,
+                              "user_ads_url": "https://www.olx.ro/oferte/user/AbC12/", "type": None}
+    assert (data["total"], data["pages"], data["next_cursor"], data["truncated"]) == (25, 3, 2, True) and data["items"][0]["id"] == ads[0]["id"]
+    assert cli.main(["--json", "seller", "AbC12", "--cursor", "2"]) == 0 and calls[-1].endswith("/oferte/user/AbC12/?page=2")
+    capsys.readouterr()
+    routes[client.ORIGIN + "/oferte/user/Bad99/"] = html({"userListing": {}})
+    assert cli.main(["--json", "seller", "Bad99"]) == 4
+    assert envelope(capsys)["error"]["code"] == "drift"
+    assert cli.main(["--json", "seller", "a b"]) == 2
+    assert "/oferte/user/" in envelope(capsys)["error"]["message"]

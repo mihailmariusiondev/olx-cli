@@ -146,7 +146,7 @@ Run `olx COMMAND --help` for flag descriptions.
 
 ```text
 usage: olx [-h] [--json] [--format {jsonl,csv}]
-       {search,detail,snapshot,diff,history,raw,doctor,drift,selftest,auth-login,auth-status,chats,chat,reply,counters,mark-read,ad-action,my-ads,my-ad,edit-ad}
+       {search,detail,snapshot,diff,history,raw,seller,doctor,drift,selftest,auth-login,auth-status,chats,chat,reply,counters,mark-read,ad-action,my-ads,my-ad,edit-ad,profile,contact-details,wallet,packages,notification-settings,connected-apps,invoice-data,gdpr-requests,seller-type,tax-status,kyc,saved-searches,favorites,payments,invoices,orders,notifications,ratings}
        ...
 ```
 
@@ -196,6 +196,13 @@ usage: olx history [-h] [--json] [--format {jsonl,csv}] [--fields A,B] listing_i
 
 ```text
 usage: olx raw [-h] [--json] [--fresh] [--soft-drift] [--max-age SECONDS] url
+```
+
+**`seller`** — a seller's public ad page by slug (the part after /oferte/user/): seller card and one page of ads
+
+```text
+usage: olx seller [-h] [--json] [--format {jsonl,csv}] [--page PAGE] [--limit LIMIT] [--fields
+       A,B] user
 ```
 
 **`doctor`** — inspect local configuration, robots.txt and HTTP state
@@ -287,6 +294,122 @@ usage: olx my-ad [-h] [--json] [--profile PROFILE] ad_id
 usage: olx edit-ad [-h] [--json] [--profile PROFILE] [--price PRICE] [--description
        DESCRIPTION | --description-file DESCRIPTION_FILE] [--photo-order PHOTO_ORDER]
        [--photo-1 FILE] [--confirm] [--dry-run] ad_id
+```
+
+**`profile`** — your account profile (name, ids, business flag)
+
+```text
+usage: olx profile [-h] [--json] [--profile PROFILE]
+```
+
+**`contact-details`** — the contact details your ads use (name, phone, city)
+
+```text
+usage: olx contact-details [-h] [--json] [--profile PROFILE]
+```
+
+**`wallet`** — wallet, bonus points and refund balances
+
+```text
+usage: olx wallet [-h] [--json] [--profile PROFILE]
+```
+
+**`packages`** — your bought ad packages with slots left and expiry
+
+```text
+usage: olx packages [-h] [--json] [--profile PROFILE]
+```
+
+**`notification-settings`** — read your e-mail and push notification settings; --set KEY=0|1 changes them (previews unless --confirm)
+
+```text
+usage: olx notification-settings [-h] [--json] [--profile PROFILE] [--set KEY=0|1] [--confirm]
+       [--dry-run]
+```
+
+**`connected-apps`** — apps connected to your account
+
+```text
+usage: olx connected-apps [-h] [--json] [--profile PROFILE]
+```
+
+**`invoice-data`** — your saved invoicing data
+
+```text
+usage: olx invoice-data [-h] [--json] [--profile PROFILE]
+```
+
+**`gdpr-requests`** — your data-download and forget requests
+
+```text
+usage: olx gdpr-requests [-h] [--json] [--profile PROFILE]
+```
+
+**`seller-type`** — private or business seller status and posting permission
+
+```text
+usage: olx seller-type [-h] [--json] [--profile PROFILE]
+```
+
+**`tax-status`** — DAC7 tax-reporting status of your account
+
+```text
+usage: olx tax-status [-h] [--json] [--profile PROFILE]
+```
+
+**`kyc`** — identity (KYC) verification status for payments
+
+```text
+usage: olx kyc [-h] [--json] [--profile PROFILE]
+```
+
+**`saved-searches`** — your saved searches
+
+```text
+usage: olx saved-searches [-h] [--json] [--profile PROFILE] [--fields A,B] [--limit LIMIT]
+       [--offset OFFSET]
+```
+
+**`favorites`** — your saved (observed) ads
+
+```text
+usage: olx favorites [-h] [--json] [--profile PROFILE] [--fields A,B] [--limit LIMIT]
+       [--offset OFFSET]
+```
+
+**`payments`** — your payment history
+
+```text
+usage: olx payments [-h] [--json] [--profile PROFILE] [--fields A,B] [--limit LIMIT] [--offset
+       OFFSET]
+```
+
+**`invoices`** — your invoices with their download links
+
+```text
+usage: olx invoices [-h] [--json] [--profile PROFILE] [--fields A,B] [--limit LIMIT] [--offset
+       OFFSET]
+```
+
+**`orders`** — OLX Delivery orders, as buyer (purchases) or seller (sales)
+
+```text
+usage: olx orders [-h] [--json] [--profile PROFILE] [--fields A,B] [--limit LIMIT] [--offset
+       OFFSET] [--side {purchases,sales}]
+```
+
+**`notifications`** — your notification-hub entries and the new-notification count
+
+```text
+usage: olx notifications [-h] [--json] [--profile PROFILE] [--fields A,B] [--limit LIMIT]
+       [--offset OFFSET]
+```
+
+**`ratings`** — your ratings: counters, pending to give, or given
+
+```text
+usage: olx ratings [-h] [--json] [--profile PROFILE] [--fields A,B] [--limit LIMIT] [--offset
+       OFFSET] [--tab {counters,pending,given,received}]
 ```
 
 <!-- cli-help:end -->

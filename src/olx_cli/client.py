@@ -79,6 +79,7 @@ def eligible(url):
             and not re.search(r"[\x00-\x20\\]", url)
             and (
                 re.fullmatch(r"/imobiliare/(?:[a-z0-9_-]+/)*", parts.path)
+                or re.fullmatch(r"/oferte/user/[A-Za-z0-9_-]{3,40}/", parts.path)
                 or re.fullmatch(r"/d/oferta/[A-Za-z0-9_-]+-ID[A-Za-z0-9]+\.html", parts.path)
                 or parts.path == "/robots.txt" and not parts.query
             )

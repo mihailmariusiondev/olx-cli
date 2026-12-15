@@ -1,6 +1,6 @@
 ---
 name: olx-cli
-description: "Use for any OLX.ro task: search real-estate listings (apartament, casa, teren), read one, take price snapshots, manage my ads and chats. The olx CLI does it with no browser, so never open olx.ro in Chrome for these."
+description: "Use for any OLX.ro task: search real-estate listings (apartament, casa, teren), read one or a seller's ads, take price snapshots, manage my ads, chats, saved ads and searches, wallet, payments, invoices, ratings and delivery orders. The olx CLI does it with no browser, so never open olx.ro in Chrome for these."
 ---
 
 Check `command -v olx`. If needed, install from the checkout with
@@ -22,7 +22,7 @@ Own account (chat inbox, own ads, edits): the CLI copies the session by itself f
 renews its 20-minute token over HTTP; `auth-status` says
 whether it does. Password login needs a browser (DataDome), so never promise a
 browserless first login. Exit 3 means log in again. `counters`, `chats`, `chat`,
-`my-ads` and `my-ad` read. `reply`, `mark-read`, `edit-ad` and `ad-action` only print
+`my-ads` and `my-ad` read, and so do `profile`, `contact-details`, `wallet`, `packages`, `favorites`, `saved-searches`, `notifications`, `payments`, `invoices`, `orders --side purchases|sales`, `ratings --tab ...`, `notification-settings`, `kyc`, `tax-status` (lists take `--limit`, `--offset`; `docs/COVERAGE.md` maps every site page). `seller SLUG` reads a seller's public ad page. `reply`, `mark-read`, `edit-ad` and `ad-action` only print
 the exact request until you add `--confirm`; show the preview to the account owner
 before confirming. One request at a time; on exit 5 wait for the cooldown.
 
@@ -31,4 +31,4 @@ before confirming. One request at a time; on exit 5 wait for the cooldown.
 - Pipes: `set -o pipefail` first, or the exit code you see is the pipe's, not the CLI's. Never `| head -c N` on JSON (it cuts the envelope mid-object): use `--json | jq '...'` or the limit flag (`--limit N`).
 - Exit codes: 0 ok (empty or not found too), 1 local failure, 2 usage, 3 login needed, 4 upstream down or page shape changed, 5 blocked or robots.txt (stop, never loop). Read `ok`, `outcome`, `exit_code` and the `next_step` hint of the JSON envelope, not the message text.
 - Search flags match the sibling CLIs (storia, publi24, imobiliare): `olx --json search --county Cluj --deal rent --kind apartments --price-max 500 --limit 5`; `--transaction`, `--property`, `--estate`, `--category`, `--max-price`, `--amount`, `--all-pages` are accepted aliases. `--fields id,price` trims each row. A wrong flag exits 2 with the corrected command in `error.next_step`.
-- `olx --json detail LISTING_URL` reads one listing; `olx --json my-ads` and `chats` need the login (exit 3 = log in again). Writes (`reply`, `edit-ad`, `ad-action`) preview until `--confirm`.
+- `olx --json detail LISTING_URL` reads one listing; `olx --json my-ads` and `chats` need the login (exit 3 = log in again). Writes (`reply`, `edit-ad`, `ad-action`, `notification-settings --set`) preview until `--confirm`.

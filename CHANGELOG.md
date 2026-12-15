@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Account pages as commands (`docs/COVERAGE.md` maps every site feature): `profile`, `contact-details`, `wallet`, `packages`, `notification-settings` (`--set KEY=0|1` previews unless `--confirm`), `connected-apps`, `invoice-data`, `gdpr-requests`, `seller-type`, `tax-status`, `kyc`, and the bounded lists `saved-searches`, `favorites`, `payments`, `invoices`, `orders`, `notifications`, `ratings` (`--limit`, `--offset`, `next_cursor`). New public read `seller` for `/oferte/user/<slug>/`.
 - Removed the Chrome remote-debugging path: `auth-login` no longer takes `--cdp-port` or `--with-refresh-token`, and the `websocket-client` dependency is gone; the owner Chrome profile's Local Storage files are the only bootstrap (the refresh token they hold is kept and renews the session).
 - A dead refresh chain or a missing session is replaced from the owner Chrome profile's Local Storage write-ahead log (no CDP, no browser). The tab's refresh token is shared with the tab (family-revocation risk documented in the README) and each one is used once.
 - Own-account commands: `auth-login`, `auth-status`, `chats`, `chat`, `reply`, `my-ads`, `my-ad`, `edit-ad` (price, description, photo order, replacement of the main photo). Writes preview unless `--confirm`. New dependency `websocket-client`; the commands call `curl` over HTTP/2.

@@ -391,3 +391,102 @@ def send_one(client, plan, what, step):
     request = plan[0]
     status = write(client, request["method"], request["url"], request["headers"], request["body"], what)
     return {"sent": [{"step": step, "status": status}]}
+
+
+# --- account pages (captured in the owner browser on 2026-12-15, docs/COVERAGE.md): plain reads, one table -----------------------------
+RPS = "https://ro.ps.prd.eu.olx.org"
+RATINGS = "https://rating-cdn.css.olx.io/ratings"
+HUB = "https://notification-hub.olxgroup.com/api/v1"
+REST = {"Version": "v1.19", "X-Client": "DESKTOP"}
+PS = {"Origin": ORIGIN, "X-Authenticated-Fetch": "true"}
+# name -> (url template, headers); {id} and {uuid} come from users/me/
+PLAIN = {
+    "profile": (f"{ORIGIN}/api/v1/users/me/", REST),
+    "contact-details": (f"{ORIGIN}/api/v1/users/{{id}}/contact-details/", REST),
+    "wallet": (f"{ORIGIN}/api/v1/users/me/wallet/summary/", REST),
+    "packages": (f"{ORIGIN}/api/v1/users/me/paid-products/?types%5B0%5D=ads_package", REST),
+    "notification-settings": (f"{ORIGIN}/api/v1/users/me/notifications/", REST),
+    "connected-apps": (f"{ORIGIN}/api/v1/users/me/connected-applications/", REST),
+    "invoice-data": (f"{ORIGIN}/api/v1/users/me/invoice-data/?metadata-version=v2&scope=settings", REST),
+    "gdpr-requests": (f"{ORIGIN}/api/v1/users/me/gdpr/request/", REST),
+    "seller-type": ("https://trader.olxgroup.com/api/v2/uacc/trader/me/?market=olxro", {"Origin": ORIGIN, "X-Client": "DESKTOP"}),
+    "tax-status": (f"{RPS}/dac7/v2/accounts/tax-status", PS),
+    "kyc": (f"{RPS}/kyc/v2/accounts/{{uuid}}", PS),
+}
+FAVORITES_QUERY = ("query Favorites($limit:Int,$offset:Int){clientCompatibleObservedAds(limit:$limit,offset:$offset)"
+                   "{data{id title url status created_time valid_to_time params{key value{... on PriceParam{value currency}}}}"
+                   "metadata{total_elements}}}")
+RATING_TABS = {"counters": "v1/protected/olxro/user/me/counters", "pending": "v1/protected/olxro/user/me/pendingRatings",
+               "given": "v2/protected/olxro/user/me/placedRatings", "received": "v2/protected/olxro/user/me/receivedRatings"}
+ORDER_SIDES = ("purchases", "sales")
+
+
+def get(client, url, headers, what):
+    status, body = call(client, "GET", url, headers)
+    return check(status, body, what)
+
+
+def me(client):
+    return get(client, f"{ORIGIN}/api/v1/users/me/", REST, "the profile")["data"]
+
+
+def page(rows, offset, limit, total):
+    """A bounded list: `limit` rows from `offset`, with the cursor for the rest."""
+    rows = rows[:limit]
+    more = offset + len(rows) < total
+    return {"items": rows, "total": total, "offset": offset, "truncated": more, "next_cursor": offset + len(rows) if more else None}
+
+
+def plain(client, name):
+    url, headers = PLAIN[name]
+    if "{" in url:
+        who = me(client)
+        url = url.format(id=who["id"], uuid=who["uuid"])
+    body = get(client, url, headers, name)
+    data = body["data"] if "data" in body else body  # the trader service answers without the envelope
+    return {"items": data} if isinstance(data, list) else data
+
+
+def listing(client, name, args):
+    """The paged account lists; returns the page() shape."""
+    offset, limit = args.offset, args.limit
+    if name == "saved-searches":
+        body = get(client, f"{ORIGIN}/api/v1/users/me/observed-searches/?offset={offset}", REST, "the saved searches")
+        return page(body["data"], offset, limit, body["metadata"]["total_elements"])
+    if name == "payments":
+        body = get(client, f"{ORIGIN}/api/v1/users/{me(client)['id']}/payments/?offset={offset}", REST, "the payments")
+        return page(body["data"], offset, limit, body["metadata"]["total_elements"])
+    if name == "invoices":
+        body = get(client, f"{ORIGIN}/api/v1/invoicing/invoiceslist/?user={me(client)['id']}&page=1", REST, "the invoices")
+        rows = body["data"]["invoices"]  # shortcut: page 1 only, the site pages its list by an unseen size; --offset does not apply
+        return {**page(rows, 0, limit, len(rows)), "total": body["data"]["total_items"]}
+    if name == "orders":
+        body = get(client, f"{RPS}/order-overview/v1/{args.side}?offset={offset}&limit={limit}", PS, "the orders")["data"]
+        return page(body["entries"], offset, limit, body["total"])
+    if name == "favorites":
+        status, body = call(client, "POST", f"{ORIGIN}/apigateway/graphql", {"X-Client": "DESKTOP"},
+                            {"operationName": "Favorites", "query": FAVORITES_QUERY, "variables": {"limit": limit, "offset": offset}})
+        check(status, body, "the favourites")
+        if body.get("errors"):
+            raise upstream("graphql", "OLX GraphQL Favorites returned errors.")
+        data = body["data"]["clientCompatibleObservedAds"]
+        return page(data["data"], offset, limit, data["metadata"]["total_elements"])
+    if name == "notifications":
+        rows = get(client, f"{HUB}/notifications?q={limit}", {"Origin": ORIGIN, "X-Site-Code": "olxro"}, "the notifications")
+        count = get(client, f"{HUB}/notifications/newNotificationCount", {"Origin": ORIGIN, "X-Site-Code": "olxro"}, "the notification count")
+        return {**page(rows, 0, limit, len(rows)), "new": count}
+    # ratings
+    tail = RATING_TABS[args.tab]
+    query = "" if args.tab == "counters" else f"?offset={offset}&limit={limit}" + ("&filterByDeleted=" if args.tab == "given" else "")
+    body = get(client, f"{RATINGS}/{tail}{query}", {"Origin": ORIGIN, "X-Platform-Type": "desktop"}, "the ratings")
+    return body if args.tab == "counters" else page(body["entries"], offset, limit, body["totalCount"])
+
+
+def settings_plan(client, changes):
+    """Notification settings: read the whole object, change the named keys, send the whole object back."""
+    current = plain(client, "notification-settings")
+    unknown = sorted(set(changes) - set(current))
+    if unknown:
+        raise usage(f"Unknown setting {unknown[0]!r}. The settings are: {', '.join(sorted(current))}.")
+    new = {**current, **{key: int(value) for key, value in changes.items()}}
+    return [{"method": "PUT", "url": f"{ORIGIN}/api/v1/users/me/notifications/", "headers": REST, "body": new}]

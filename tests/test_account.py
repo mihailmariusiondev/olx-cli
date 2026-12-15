@@ -358,3 +358,90 @@ def test_a_removal_after_the_last_session_write_means_no_session(tmp_path):
     key = b"@@auth0spajs@@::" + account.CLIENT_ID.encode() + b"::default::openid profile email offline_access"
     log.write_bytes(log.read_bytes() + b"\x00\x00" + key + b"\x8b\n\x01META:https")  # Chrome's delete record: the key, then the next record
     assert account.chrome_entry(profile) is None
+
+
+ME_ROW = {"id": 7, "uuid": "00000000-0000-4000-8000-0000000000aa", "name": "Owner"}
+O = client.ORIGIN
+
+
+def test_plain_account_reads_use_the_right_urls_and_headers(curl, capsys):
+    seen, routes, _ = curl
+    routes[("GET", f"{O}/api/v1/users/me/")] = (200, {"data": ME_ROW})
+    routes[("GET", f"{O}/api/v1/users/7/contact-details/")] = (200, {"data": {"person": "Owner", "phone": "0700000000"}})
+    routes[("GET", f"{O}/api/v1/users/me/wallet/summary/")] = (200, {"data": {"total": {"value": 0, "unit": "EUR"}}})
+    routes[("GET", f"{account.RPS}/kyc/v2/accounts/{ME_ROW['uuid']}")] = (200, {"data": {"status": "X"}})
+    routes[("GET", f"{account.RPS}/dac7/v2/accounts/tax-status")] = (200, {"data": {"status": {"name": "OK"}}})
+    routes[("GET", "https://trader.olxgroup.com/api/v2/uacc/trader/me/")] = (200, {"userTradingType": "private"})  # no data envelope
+    routes[("GET", f"{O}/api/v1/users/me/paid-products/")] = (200, {"data": []})
+    for name, key in (("profile", "name"), ("contact-details", "phone"), ("wallet", "total"), ("kyc", "status"), ("tax-status", "status"),
+                      ("seller-type", "userTradingType"), ("packages", "items")):
+        code, env = run_cli(capsys, name)
+        assert code == 0 and key in env["data"], name
+    assert [s["url"] for s in seen if "users/7" in s["url"]] == [f"{O}/api/v1/users/7/contact-details/"]
+    last = next(s for s in seen if s["url"].endswith("/dac7/v2/accounts/tax-status"))
+    assert last["url"].endswith("/dac7/v2/accounts/tax-status") and last["headers"]["X-Authenticated-Fetch"] == "true"
+    assert last["headers"]["Authorization"] == "Bearer SECRET-TOKEN" and last["method"] == "GET"
+
+
+def test_account_lists_are_bounded_and_resumable(curl, capsys):
+    seen, routes, _ = curl
+    rows = [{"id": i} for i in range(5)]
+    routes[("GET", f"{O}/api/v1/users/me/observed-searches/")] = (200, {"data": rows, "metadata": {"total_elements": 9}})
+    code, env = run_cli(capsys, "saved-searches", "--limit", "2", "--offset", "3")
+    data = env["data"]
+    assert [r["id"] for r in data["items"]] == [0, 1] and (data["total"], data["truncated"], data["next_cursor"]) == (9, True, 5)
+    assert seen[-1]["url"].endswith("observed-searches/?offset=3")
+    code, env = run_cli(capsys, "saved-searches", "--fields", "id", "--limit", "1")
+    assert env["data"]["items"] == [{"id": 0}]
+    code, env = run_cli(capsys, "saved-searches", "--fields", "idd")
+    assert code == 2 and "id" in env["error"]["next_step"]
+
+
+def test_orders_ratings_favorites_notifications_invoices_payments(curl, capsys):
+    seen, routes, _ = curl
+    routes[("GET", f"{O}/api/v1/users/me/")] = (200, {"data": ME_ROW})
+    routes[("GET", f"{account.RPS}/order-overview/v1/sales")] = (200, {"data": {"entries": [{"id": "o1"}], "total": 1}})
+    code, env = run_cli(capsys, "orders", "--side", "sales")
+    assert env["data"]["items"] == [{"id": "o1"}] and seen[-1]["url"].endswith("/sales?offset=0&limit=50")
+    routes[("GET", f"{account.RATINGS}/v1/protected/olxro/user/me/counters")] = (200, {"receivedRatings": 0, "placedRatings": 0, "pendingRatings": 0})
+    code, env = run_cli(capsys, "ratings")
+    assert env["data"]["pendingRatings"] == 0
+    routes[("GET", f"{account.RATINGS}/v2/protected/olxro/user/me/placedRatings")] = (200, {"totalCount": 0, "entries": []})
+    code, env = run_cli(capsys, "ratings", "--tab", "given")
+    assert (code, env["data"]["items"]) == (0, []) and seen[-1]["url"].endswith("placedRatings?offset=0&limit=50&filterByDeleted=")
+    routes[("POST", f"{O}/apigateway/graphql")] = (200, {"data": {"clientCompatibleObservedAds": {"data": [{"id": 1, "title": "Flat"}], "metadata": {"total_elements": 1}}}})
+    code, env = run_cli(capsys, "favorites")
+    assert env["data"]["items"][0]["title"] == "Flat" and seen[-1]["body"]["variables"] == {"limit": 50, "offset": 0}
+    routes[("POST", f"{O}/apigateway/graphql")] = (200, {"errors": [{"message": "bad"}]})
+    code, env = run_cli(capsys, "favorites")
+    assert (code, env["error"]["code"]) == (4, "graphql")
+    routes[("GET", f"{account.HUB}/notifications")] = (200, [{"id": "n1"}])
+    routes[("GET", f"{account.HUB}/notifications/newNotificationCount")] = (200, 3)
+    code, env = run_cli(capsys, "notifications", "--limit", "5")
+    assert env["data"]["new"] == 3 and seen[-2]["url"].endswith("notifications?q=5")
+    routes[("GET", f"{O}/api/v1/invoicing/invoiceslist/")] = (200, {"data": {"invoices": [{"download_url": "u"}] * 3, "total_items": 3}})
+    code, env = run_cli(capsys, "invoices", "--limit", "2")
+    assert len(env["data"]["items"]) == 2 and env["data"]["total"] == 3 and seen[-1]["url"].endswith("?user=7&page=1")
+    routes[("GET", f"{O}/api/v1/users/7/payments/")] = (200, {"data": [{"id": 1}], "metadata": {"total_elements": 1}})
+    code, env = run_cli(capsys, "payments")
+    assert env["data"]["items"] == [{"id": 1}] and not env["data"]["truncated"]
+
+
+def test_notification_settings_read_and_gated_write(curl, capsys):
+    seen, routes, _ = curl
+    current = {"emailAdvices": 0, "pushAdvices": 1}
+    url = f"{O}/api/v1/users/me/notifications/"
+    routes[("GET", url)] = (200, {"data": current})
+    routes[("PUT", url)] = (200, {"data": current})
+    code, env = run_cli(capsys, "notification-settings")
+    assert env["data"] == current
+    for extra in ((), ("--confirm", "--dry-run")):
+        code, env = run_cli(capsys, "notification-settings", "--set", "emailAdvices=1", *extra)
+        assert env["outcome"] == "preview" and env["data"]["requests"][0]["body"] == {"emailAdvices": 1, "pushAdvices": 1}
+    assert [s["method"] for s in seen] == ["GET"] * 3  # no write until --confirm
+    code, env = run_cli(capsys, "notification-settings", "--set", "emailAdvices=1", "--confirm")
+    assert env["outcome"] == "sent" and seen[-1]["method"] == "PUT" and seen[-1]["body"] == {"emailAdvices": 1, "pushAdvices": 1}
+    code, env = run_cli(capsys, "notification-settings", "--set", "nope=1")
+    assert code == 2 and "emailAdvices" in env["error"]["message"]
+    code, env = run_cli(capsys, "notification-settings", "--set", "emailAdvices=2")
+    assert code == 2 and "KEY=0 or KEY=1" in env["error"]["message"]
