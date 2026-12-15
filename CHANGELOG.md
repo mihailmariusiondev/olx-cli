@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rule 16 request budget: `search` and `snapshot` stop after 20 network requests per run (200 with `--all`, and for `snapshot`), detail pages included, and return `next_cursor` with `truncated`. `--details` is read inside that budget, one row at a time, so a cut run returns only rows that have their detail. A snapshot cut by the budget is not saved (`snapshot_id` null, a warning). New `--dry-run` on both prints `estimated_requests` and `max_requests` without a request.
+
 - Account pages as commands (`docs/COVERAGE.md` maps every site feature): `profile`, `contact-details`, `wallet`, `packages`, `notification-settings` (`--set KEY=0|1` previews unless `--confirm`), `connected-apps`, `invoice-data`, `gdpr-requests`, `seller-type`, `tax-status`, `kyc`, and the bounded lists `saved-searches`, `favorites`, `payments`, `invoices`, `orders`, `notifications`, `ratings` (`--limit`, `--offset`, `next_cursor`). New public read `seller` for `/oferte/user/<slug>/`.
 - Removed the Chrome remote-debugging path: `auth-login` no longer takes `--cdp-port` or `--with-refresh-token`, and the `websocket-client` dependency is gone; the owner Chrome profile's Local Storage files are the only bootstrap (the refresh token they hold is kept and renews the session).
 - A dead refresh chain or a missing session is replaced from the owner Chrome profile's Local Storage write-ahead log (no CDP, no browser). The tab's refresh token is shared with the tab (family-revocation risk documented in the README) and each one is used once.

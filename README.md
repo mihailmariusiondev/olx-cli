@@ -39,7 +39,14 @@ first. `--posted-since` applies a local filter on the first-published date.
 `--cursor` takes `data.next_cursor` with the original filters. `--all`
 deduplicates across pages in one run. Check `data.site_capped` and
 `data.metrics.site_visible_count` before treating an export as exhaustive.
-`--details` fetches one eligible detail page per row.
+`--details` fetches one eligible detail page per row, never to filter.
+
+Every run stops after 20 network requests (pages and detail pages together),
+or 200 with `--all`, and returns `data.next_cursor` with `data.truncated`:
+pass it to `--cursor` with the same filters to continue. Cached pages cost
+nothing. `--dry-run` sends nothing and prints `estimated_requests` and
+`max_requests`. The estimate assumes 40 rows per page (no capture of the
+page size exists).
 
 Price bounds use each listing's displayed amount. Add `--currency` to compare
 one currency. The source payload's converted price, when available, appears
@@ -48,6 +55,8 @@ includes the site's four-or-more category. The agency filter uses OLX's
 business-seller flag.
 
 A snapshot saves fresh, complete results in one local SQLite transaction.
+It may use 200 requests; a larger search comes back `truncated` with
+`snapshot_id: null` and is not saved (narrow the filters).
 A failed, blocked or capped search leaves the previous history intact.
 `diff` compares consecutive snapshots with the same filters and `history`
 reads local observations. Both work offline.
@@ -154,12 +163,12 @@ usage: olx [-h] [--json] [--format {jsonl,csv}]
 
 ```text
 usage: olx search [-h] [--json] [--fresh] [--soft-drift] [--max-age SECONDS] [--format
-       {jsonl,csv}] [--deal {sale,rent}] [--property {apartment,house,land}] [--county COUNTY]
-       [--city CITY] [--price-min PRICE_MIN] [--price-max PRICE_MAX] [--surface-min
-       SURFACE_MIN] [--surface-max SURFACE_MAX] [--currency {EUR,RON}] [--rooms ROOMS]
-       [--floor FLOOR] [--seller {private,agency}] [--limit LIMIT | --all] [--cursor CURSOR]
-       [--details] [--sort {price-asc,price-desc,newest}] [--posted-since DATE|Nd] [--fields
-       A,B]
+       {jsonl,csv}] [--dry-run] [--deal {sale,rent}] [--property {apartment,house,land}]
+       [--county COUNTY] [--city CITY] [--price-min PRICE_MIN] [--price-max PRICE_MAX]
+       [--surface-min SURFACE_MIN] [--surface-max SURFACE_MAX] [--currency {EUR,RON}] [--rooms
+       ROOMS] [--floor FLOOR] [--seller {private,agency}] [--limit LIMIT | --all] [--cursor
+       CURSOR] [--details] [--sort {price-asc,price-desc,newest}] [--posted-since DATE|Nd]
+       [--fields A,B]
 ```
 
 **`detail`** — read a public listing by URL
@@ -173,10 +182,10 @@ usage: olx detail [-h] [--json] [--fresh] [--soft-drift] [--max-age SECONDS] [--
 
 ```text
 usage: olx snapshot [-h] [--json] [--fresh] [--soft-drift] [--max-age SECONDS] [--format
-       {jsonl,csv}] [--deal {sale,rent}] [--property {apartment,house,land}] [--county COUNTY]
-       [--city CITY] [--price-min PRICE_MIN] [--price-max PRICE_MAX] [--surface-min
-       SURFACE_MIN] [--surface-max SURFACE_MAX] [--currency {EUR,RON}] [--rooms ROOMS]
-       [--floor FLOOR] [--seller {private,agency}] [--fields A,B]
+       {jsonl,csv}] [--dry-run] [--deal {sale,rent}] [--property {apartment,house,land}]
+       [--county COUNTY] [--city CITY] [--price-min PRICE_MIN] [--price-max PRICE_MAX]
+       [--surface-min SURFACE_MIN] [--surface-max SURFACE_MAX] [--currency {EUR,RON}] [--rooms
+       ROOMS] [--floor FLOOR] [--seller {private,agency}] [--fields A,B]
 ```
 
 **`diff`** — compare a local snapshot with the previous one for the same search

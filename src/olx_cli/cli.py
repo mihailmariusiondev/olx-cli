@@ -25,6 +25,7 @@ EXIT_CODES = {
 }
 
 
+PAGE_ROWS = 40  # assumed rows per search page, only for the --dry-run estimate
 EXPORT_COMMANDS = ("search", "snapshot", "detail", "diff", "history", "seller")
 LISTS = ("search", "snapshot", "diff", "history", "seller", "chats", "my-ads", "saved-searches", "favorites", "payments", "invoices", "orders", "notifications", "ratings")
 FORMAT_HELP = "export rows directly as CSV or JSON Lines; omit --json when exporting"
@@ -190,6 +191,7 @@ def parser():
         if name in EXPORT_COMMANDS:
             cmd.add_argument("--format", choices=("jsonl", "csv"), default=argparse.SUPPRESS, help=FORMAT_HELP)
         if name in ("search", "snapshot"):
+            cmd.add_argument("--dry-run", action="store_true", help="send nothing; print the estimated and the maximum request count")
             cmd.add_argument("--deal", "--transaction", choices=("sale", "rent"), default="sale")
             cmd.add_argument("--property", "--kind", "--estate", "--category", type=kind, choices=("apartment", "house", "land"), default="apartment",
                              help="property type; the plural spellings (apartments, houses) work too")
@@ -208,7 +210,7 @@ def parser():
             group.add_argument("--limit", "--amount", "--count", "--max", type=positive, default=40, help="maximum matched rows (default 40)")
             group.add_argument("--all", "--all-pages", action="store_true", help="make extra requests to walk every page; use only when every result is requested")
             cmd.add_argument("--cursor", help="resume a prior bounded search with the same filters")
-            cmd.add_argument("--details", action="store_true", help="fetch details sequentially for each result")
+            cmd.add_argument("--details", action="store_true", help="fetch one detail page per result, inside the request budget (20 per run, 200 with --all)")
             cmd.add_argument("--sort", choices=tuple(listings.SORTS), help="OLX's own order: price-asc, price-desc or newest (default: OLX relevance)")
             cmd.add_argument("--posted-since", type=since, metavar="DATE|Nd",
                              help="only listings first published on or after DATE (YYYY-MM-DD) or in the last N days (e.g. 7d)")
@@ -395,15 +397,26 @@ def execute(args, client, progress):
     if args.command in ("search", "snapshot"):
         query = listings.Search.from_args(args)
         snapshot = args.command == "snapshot"
-        data = listings.search(client, query, None if snapshot or args.all else args.limit,
-                               None if snapshot else args.cursor, not snapshot and args.details, progress,
-                               None if snapshot else args.sort, None if snapshot else args.posted_since)
+        every = snapshot or args.all
+        budget = listings.BUDGET_ALL if every else listings.BUDGET
+        details = not snapshot and args.details
+        if args.dry_run:
+            rows = args.limit if not every else None  # PAGE_ROWS is assumed: no capture of the search page size exists
+            estimate = budget if rows is None else min(budget, -(-rows // PAGE_ROWS) + (rows if details else 0))
+            return "ok", {"dry_run": True, "estimated_requests": estimate, "max_requests": budget, "items": []}
+        data = listings.search(client, query, None if every else args.limit,
+                               None if snapshot else args.cursor, details, progress,
+                               None if snapshot else args.sort, None if snapshot else args.posted_since, budget)
         if snapshot:
             if progress["pages"] == 0:
                 raise upstream("snapshot_missing", "OLX returned no verifiable search page.")
             if data["site_capped"]:
                 raise upstream("snapshot_capped", "OLX truncated the search. Use a narrower location.")
-            data.update(history.save(path, query, data["items"]))
+            if data["next_cursor"]:  # a partial snapshot would make diff report the unread rest as removed
+                data["snapshot_id"] = None
+                client.warnings.append(f"The snapshot needs more than {budget} requests, so it was not saved. Narrow the filters.")
+            else:
+                data.update(history.save(path, query, data["items"]))
         data["truncated"] = bool(data["next_cursor"])
         return "ok" if data["items"] else "empty", data
     if args.command == "seller":

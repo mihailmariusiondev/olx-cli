@@ -284,7 +284,10 @@ def county_city(client, query):
                 "pass the town's OLX slug_ID (name_cityid, city_id is in result rows).")
 
 
-def search(client, query, limit, cursor, with_details, progress, sort=None, posted_since=None):
+BUDGET, BUDGET_ALL = 20, 200  # CONTRACT rule 16: network requests per run, then stop with next_cursor
+
+
+def search(client, query, limit, cursor, with_details, progress, sort=None, posted_since=None, budget=BUDGET):
     # sort and posted_since stay out of Search: its fields are the snapshot scope that `diff` matches on
     scope = {**vars(query), **({"sort": sort} if sort else {}), **({"posted_since": posted_since} if posted_since else {})}
     fingerprint = hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()[:16]
@@ -299,7 +302,11 @@ def search(client, query, limit, cursor, with_details, progress, sort=None, post
     location_identity = None
     capped = False
     resolved = bool(re.search(r"_\d+$", query.city))  # a slug_ID is already exact
+    start = client.requests
     while True:
+        if client.requests - start >= budget:
+            next_cursor = f"{fingerprint}:{page_n}:{index}"
+            break
         page = client.get(query.url(page_n, sort))
         if page is None:
             if page_n != 1:
@@ -350,6 +357,23 @@ def search(client, query, limit, cursor, with_details, progress, sort=None, post
                 posted_since and (row["created_utc"] or "") < posted_since
             ):
                 continue
+            if with_details:
+                if not eligible(row["url"]) or not urlsplit(row["url"]).path.startswith("/d/oferta/"):
+                    row["detail_status"] = "external_or_invalid_url"
+                elif client.requests - start >= budget:
+                    next_cursor = f"{fingerprint}:{page_n}:{offset}"
+                    break
+                else:
+                    item, build = detail(client, row["url"])
+                    if build:
+                        builds.add(build)
+                    if item is None:
+                        row["detail_status"] = "not_found"
+                    elif item["id"] != row["id"]:
+                        raise upstream("listing_mismatch", "A detail page returned a different OLX listing ID.")
+                    else:
+                        row = item
+                        progress["details"] += 1
             rows.append(row)
             progress["results"] = len(rows)
             if limit is not None and len(rows) >= limit:
@@ -362,22 +386,7 @@ def search(client, query, limit, cursor, with_details, progress, sort=None, post
             break
         page_n += 1
         index = 0
-    if with_details:
-        for index, row in enumerate(rows):
-            if not eligible(row["url"]) or not urlsplit(row["url"]).path.startswith("/d/oferta/"):
-                row["detail_status"] = "external_or_invalid_url"
-                continue
-            item, build = detail(client, row["url"])
-            if build:
-                builds.add(build)
-            if item is None:
-                row["detail_status"] = "not_found"
-            elif item["id"] != row["id"]:
-                raise upstream("listing_mismatch", "A detail page returned a different OLX listing ID.")
-            else:
-                rows[index] = item
-                progress["details"] += 1
     return {
-        "items": rows, "next_cursor": next_cursor, "site_capped": capped,
+        "items": rows, "next_cursor": next_cursor, "max_requests": budget, "site_capped": capped,
         "web_builds": sorted(builds), "query": scope,
     }

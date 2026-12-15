@@ -5,8 +5,10 @@ description: "Use for any OLX.ro task: search real-estate listings (apartament, 
 
 Check `command -v olx`. If needed, install from the checkout with
 `uv tool install .`. Run `olx --json doctor`. Public reads need no credentials. Read `olx --help` and command-specific help. Start with
-a narrow public search (a town name several places share needs `--county`) and use the returned listing URL for detail. Use
-`--all --details` for a complete scoped export. If OLX imposes a cooldown,
+a narrow public search (a town name several places share needs `--county`) and use the returned listing URL for detail. A run
+stops after 20 requests (200 with `--all`, detail pages included) and returns
+`next_cursor` with `truncated`: repeat with `--cursor` to continue;
+`--dry-run` prints the estimate. `--details` only when the detail fields are needed. If OLX imposes a cooldown,
 wait for it to expire. Run `olx selftest` for fixture-based diagnostics or
 `olx selftest --live` to check the public site and local history commands. `snapshot` records observations locally in SQLite
 and makes only GET requests to OLX. Use `diff` and `history` offline.

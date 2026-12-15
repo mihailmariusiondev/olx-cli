@@ -610,3 +610,62 @@ def test_seller_page_reads_card_and_ads(setup, capsys):
     assert envelope(capsys)["error"]["code"] == "drift"
     assert cli.main(["--json", "seller", "a b"]) == 2
     assert "/oferte/user/" in envelope(capsys)["error"]["message"]
+
+
+def paged(routes, fixture, pages):
+    """A search of `pages` pages, one distinct ad each, and a detail page for every ad."""
+    base, detail = fixture["search"], fixture["detail"]
+    ad = base["listing"]["listing"]["ads"][0]
+    for n in range(1, pages + 1):
+        row = dict(ad, id=1000 + n, url=f"https://www.olx.ro/d/oferta/ad-ID{n}.html")
+        state = copy.deepcopy(base)
+        state["listing"]["listing"].update(totalPages=pages, totalElements=pages, visibleElements=pages,
+                                           pageNumber=n - 1, ads=[row])
+        routes[ROUTE + (f"?page={n}" if n > 1 else "")] = html(state)
+        page = copy.deepcopy(detail)
+        page["ad"]["ad"].update(id=row["id"], url=row["url"])
+        routes[row["url"]] = html(page)
+
+
+@pytest.mark.parametrize("flags, ceiling", [([], 20), (["--all"], 200)])
+def test_request_budget_stops_with_a_cursor(setup, capsys, flags, ceiling):
+    routes, calls, fixture = setup
+    paged(routes, fixture, 300)
+    assert cli.main(["search", "--city", "Sibiu", *(flags or ["--limit", "9999"]), "--json"]) == 0
+    data = envelope(capsys)["data"]
+    assert len(calls) == ceiling  # robots.txt plus ceiling - 1 pages
+    assert data["truncated"] and data["max_requests"] == ceiling
+    assert data["next_cursor"].endswith(f":{ceiling}:0")
+    assert cli.main(["search", "--city", "Sibiu", "--cursor", data["next_cursor"], "--limit", "1", "--json"]) == 0
+    assert [r["id"] for r in envelope(capsys)["data"]["items"]] == [1000 + ceiling]
+
+
+def test_details_spend_the_same_budget(setup, capsys):
+    routes, calls, fixture = setup
+    paged(routes, fixture, 300)
+    assert cli.main(["search", "--city", "Sibiu", "--limit", "9999", "--details", "--json"]) == 0
+    data = envelope(capsys)["data"]
+    assert len(calls) == 20  # robots.txt, then pages and details alternating
+    assert len(data["items"]) == 9
+    assert data["next_cursor"].endswith(":10:0") and data["metrics"]["details"] == 9
+
+
+def test_dry_run_sends_nothing(setup, capsys):
+    _, calls, _ = setup
+    for flags, estimate, ceiling in ((["--limit", "10"], 1, 20), (["--limit", "40", "--details"], 20, 20), (["--all"], 200, 200)):
+        assert cli.main(["search", "--city", "Sibiu", *flags, "--dry-run", "--json"]) == 0
+        data = envelope(capsys)["data"]
+        assert (data["estimated_requests"], data["max_requests"]) == (estimate, ceiling)
+    assert cli.main(["snapshot", "--city", "Sibiu", "--dry-run", "--json"]) == 0
+    assert envelope(capsys)["data"]["max_requests"] == 200
+    assert calls == []
+
+
+def test_truncated_snapshot_is_not_saved(setup, capsys):
+    routes, calls, fixture = setup
+    paged(routes, fixture, 300)
+    assert cli.main(["snapshot", "--city", "Sibiu", "--json"]) == 0
+    data = envelope(capsys)["data"]
+    assert len(calls) == 200 and data["truncated"] and data["next_cursor"] and data["snapshot_id"] is None
+    assert cli.main(["diff", "--json"]) == 0
+    assert envelope(capsys)["outcome"] == "not_found"
