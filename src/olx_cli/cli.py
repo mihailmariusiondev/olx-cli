@@ -1,7 +1,9 @@
 """Command line and schema v2 output."""
 import argparse
 import csv
+import difflib
 import re
+import shlex
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -24,7 +26,34 @@ EXIT_CODES = {
 
 
 EXPORT_COMMANDS = ("search", "snapshot", "detail", "diff", "history")
+LISTS = ("search", "snapshot", "diff", "history", "chats", "my-ads")
 FORMAT_HELP = "export rows directly as CSV or JSON Lines; omit --json when exporting"
+
+
+ARGV = []  # the arguments being parsed: a usage error's hint quotes them with the typo fixed
+
+
+def hint(parser, argv, message):
+    """next_step of an argparse error: the full corrected command when a valid word is close to the bad one, else the --help to run.
+    Same function as cli_session.cli.hint (this CLI does not depend on cli-session). shortcut: reads argparse's private _actions."""
+    sub, path = parser, [parser.prog]
+    for tok in argv:
+        for a in sub._actions:
+            if isinstance(a, argparse._SubParsersAction) and tok in a.choices:
+                sub = a.choices[tok]
+                path.append(tok)
+                break
+    bad = re.match(r"unrecognized arguments: (\S+)", message) or re.search(r"invalid choice: '([^']*)'", message)
+    if bad:
+        word = bad[1].split("=")[0]
+        if word.startswith("-"):
+            pool = [s for a in sub._actions for s in a.option_strings]
+        else:
+            pool = re.sub(r"['\"]", "", (re.search(r"choose from (.*)\)", message) or [None, ""])[1]).split(", ")
+        close = difflib.get_close_matches(word, pool, 1, 0.6)
+        if close:
+            return "Did you mean `%s`?" % shlex.join([parser.prog] + [close[0] + t[len(word):] if t.split("=")[0] == word else t for t in argv])
+    return f"Run `{' '.join(path)} --help`."
 
 
 class Parser(argparse.ArgumentParser):
@@ -32,9 +61,9 @@ class Parser(argparse.ArgumentParser):
         super().__init__(*args, allow_abbrev=False, **kwargs)
 
     def error(self, message):
-        if message.startswith("unrecognized arguments") or "invalid choice:" in message or "invalid int value:" in message:
-            message = "Unrecognized argument or command. Check --help for exact spelling."
-        raise usage(message)
+        failure = usage(message)
+        failure.next_step = hint(parser(), ARGV, message)
+        raise failure
 
 
 def nonnegative(text):
@@ -70,6 +99,17 @@ def order(text):
         raise argparse.ArgumentTypeError("expected positions such as 2,1,3") from None
 
 
+KINDS = {"apartments": "apartment", "houses": "house", "lands": "land"}  # the plural spellings of the sibling CLIs
+
+
+def kind(text):
+    return KINDS.get(text, text)
+
+
+def fields(text):
+    return [f for f in text.split(",") if f]
+
+
 def since(text):
     """YYYY-MM-DD or Nd -> UTC ISO start, compared as a string with each row's created_utc."""
     try:
@@ -83,7 +123,8 @@ def since(text):
 
 
 def parser():
-    p = Parser(prog="olx", description="Read public OLX.ro real estate pages.")
+    p = Parser(prog="olx", description="Read public OLX.ro real estate pages.", formatter_class=argparse.RawDescriptionHelpFormatter,
+               epilog="Exit codes: " + "; ".join(f"{k} {v}" for k, v in EXIT_CODES.items()))
     p.add_argument("--json", action="store_true", help="emit one JSON envelope; omit --json when exporting CSV or JSON Lines")
     p.add_argument("--format", choices=("jsonl", "csv"), help=FORMAT_HELP +
                    " (search, detail, snapshot, diff or history only; defaults to the JSON envelope)")
@@ -123,13 +164,14 @@ def parser():
         if name in EXPORT_COMMANDS:
             cmd.add_argument("--format", choices=("jsonl", "csv"), default=argparse.SUPPRESS, help=FORMAT_HELP)
         if name in ("search", "snapshot"):
-            cmd.add_argument("--deal", choices=("sale", "rent"), default="sale")
-            cmd.add_argument("--property", choices=("apartment", "house", "land"), default="apartment")
+            cmd.add_argument("--deal", "--transaction", choices=("sale", "rent"), default="sale")
+            cmd.add_argument("--property", "--kind", "--estate", "--category", type=kind, choices=("apartment", "house", "land"), default="apartment",
+                             help="property type; the plural spellings (apartments, houses) work too")
             cmd.add_argument("--county", help="OLX county name or slug (județ), for example Cluj or Brasov")
             cmd.add_argument("--city", help="city name or OLX slug_ID, for example Cluj-Napoca; a name several towns share needs --county too")
             for field, unit in (("price", "selected currency"), ("surface", "m²")):
                 for bound, label in (("min", "lower"), ("max", "upper")):
-                    cmd.add_argument(f"--{field}-{bound}", type=nonnegative,
+                    cmd.add_argument(f"--{field}-{bound}", f"--{bound}-{field}", type=nonnegative,
                                      help=f"inclusive {label} {field} bound in {unit}; omit when unspecified")
             cmd.add_argument("--currency", type=str.upper, choices=("EUR", "RON"))
             cmd.add_argument("--rooms", type=positive, help="number of rooms (4 includes OLX's 4+ category)")
@@ -137,8 +179,8 @@ def parser():
             cmd.add_argument("--seller", choices=("private", "agency"))
         if name == "search":
             group = cmd.add_mutually_exclusive_group()
-            group.add_argument("--limit", type=positive, default=40, help="maximum matched rows (default 40)")
-            group.add_argument("--all", action="store_true", help="make extra requests to walk every page; use only when every result is requested")
+            group.add_argument("--limit", "--amount", "--count", "--max", type=positive, default=40, help="maximum matched rows (default 40)")
+            group.add_argument("--all", "--all-pages", action="store_true", help="make extra requests to walk every page; use only when every result is requested")
             cmd.add_argument("--cursor", help="resume a prior bounded search with the same filters")
             cmd.add_argument("--details", action="store_true", help="fetch details sequentially for each result")
             cmd.add_argument("--sort", choices=tuple(listings.SORTS), help="OLX's own order: price-asc, price-desc or newest (default: OLX relevance)")
@@ -166,8 +208,10 @@ def parser():
             cmd.add_argument("--text", required=True, help="message text (up to 5000 characters)")
         if name == "my-ads":
             cmd.add_argument("--status", choices=account.STATUSES, default="active")
-            cmd.add_argument("--limit", type=positive, default=50)
+            cmd.add_argument("--limit", "--amount", "--count", "--max", type=positive, default=50)
             cmd.add_argument("--offset", type=nonnegative_int, default=0)
+        if name in LISTS:
+            cmd.add_argument("--fields", type=fields, metavar="A,B", help="keep only these keys of each row (for example id,title,price)")
         if name in ("my-ad", "edit-ad"):
             cmd.add_argument("ad_id", type=positive, help="numeric ad ID from my-ads")
         if name == "edit-ad":
@@ -310,6 +354,7 @@ def execute(args, client, progress):
             if data["site_capped"]:
                 raise upstream("snapshot_capped", "OLX truncated the search. Use a narrower location.")
             data.update(history.save(path, query, data["items"]))
+        data["truncated"] = bool(data["next_cursor"])
         return "ok" if data["items"] else "empty", data
     if args.command == "detail":
         row, build = listings.detail(client, args.url)
@@ -336,6 +381,16 @@ def execute(args, client, progress):
     return ("ok" if page else "not_found"), (vars(page) if page else None)
 
 
+def project(rows, wanted):
+    known = {key for row in rows for key in row}
+    for field in wanted:
+        if rows and field not in known:
+            close = difflib.get_close_matches(field, sorted(known), 1, 0.6)
+            raise Failure(2, "usage", f"unknown field {field!r} in --fields", (f"Did you mean {close[0]!r}? " if close else "") +
+                          "The fields of this command's rows: " + ", ".join(sorted(known)) + ".")
+    return [{field: row.get(field) for field in wanted} for row in rows]
+
+
 def export(rows, fmt, stream):
     if fmt == "jsonl":
         for row in rows:
@@ -351,6 +406,7 @@ def export(rows, fmt, stream):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    ARGV[:] = argv
     json_mode = "--json" in argv[:argv.index("--")] if "--" in argv else "--json" in argv
     progress = {"results": 0, "pages": 0, "details": 0}
     client = None
@@ -367,6 +423,8 @@ def main(argv=None):
                         or (args.command == "drift" and args.live),
                         args.command, nonnegative(os.environ.get("OLX_MIN_INTERVAL", "0")))
         outcome, data = execute(args, client, progress)
+        if getattr(args, "fields", None) and isinstance(data, dict):
+            data["items"] = project(data["items"], args.fields)
     except argparse.ArgumentTypeError as exc:
         error = usage(f"OLX_MIN_INTERVAL: {exc}.")
     except Failure as exc:

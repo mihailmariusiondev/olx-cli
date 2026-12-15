@@ -554,3 +554,37 @@ def test_jsonl_export_keeps_rows_on_stdout_and_drift_warnings_on_stderr(setup, c
     out, err = capsys.readouterr()
     assert [json.loads(line)["id"] for line in out.splitlines()] == [101]
     assert any("state.ad.ad.externalUrl" in w for w in json.loads(err.splitlines()[-1])["warnings"])
+
+
+def test_usage_errors_name_the_bad_word_and_the_fix(setup, capsys):
+    _, calls, _ = setup
+    for argv, token, fix in (
+        (["--json", "doctr"], "doctr", "Did you mean `olx --json doctor`?"),
+        (["--json", "search", "--cit", "Sibiu"], "--cit", "Did you mean `olx --json search --city Sibiu`?"),
+        (["--json", "search", "--deal", "sael"], "sael", "Did you mean `olx --json search --deal sale`?"),
+        (["--json", "search", "--zzz"], "--zzz", "Run `olx search --help`."),
+    ):
+        assert cli.main(argv) == 2
+        error = envelope(capsys)["error"]
+        assert token in error["message"] and error["next_step"] == fix
+    assert not calls
+
+
+def test_sibling_spellings_are_aliases(setup, capsys):
+    _, calls, _ = setup
+    assert cli.main(["--json", "search", "--transaction", "sale", "--kind", "apartments", "--county", "Sibiu", "--city", "Sibiu",
+                     "--min-price", "70000", "--max-price", "80000", "--min-surface", "52", "--amount", "5"]) == 0
+    assert len(envelope(capsys)["data"]["items"]) == 1
+    assert cli.parser().parse_args(["search", "--estate", "houses"]).property == "house"
+    assert cli.parser().parse_args(["search", "--category", "land"]).property == "land"
+    assert cli.parser().parse_args(["search", "--all-pages"]).all is True and cli.parser().parse_args(["my-ads", "--max", "4"]).limit == 4
+
+
+def test_fields_projection_and_truncated(setup, capsys):
+    _, calls, _ = setup
+    assert cli.main(["--json", "search", "--county", "Sibiu", "--city", "Sibiu", "--fields", "id,price"]) == 0
+    data = envelope(capsys)["data"]
+    assert set(data["items"][0]) == {"id", "price"} and data["truncated"] is False
+    assert cli.main(["--json", "search", "--county", "Sibiu", "--city", "Sibiu", "--fields", "prise"]) == 2
+    error = envelope(capsys)["error"]
+    assert "'prise'" in error["message"] and "Did you mean 'price'?" in error["next_step"]

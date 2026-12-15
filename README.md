@@ -117,7 +117,13 @@ redirects. On exit 5, use offline doctor to check policy and cooldown.
 `exit_code`, `data`, and `error`. `--format jsonl` or `--format csv` writes
 rows. CSV serializes nested values as JSON. Import untrusted listing text
 as text in spreadsheets. Search, detail and snapshot write export metrics to
-stderr. Rows carry a source URL and retrieval time.
+stderr. Rows carry a source URL and retrieval time. `--fields id,price` keeps only those keys of each row
+(list commands); `search` is bounded by `--limit` (default 40) and reports `next_cursor` and `truncated`.
+
+A usage error is an envelope too (exit 2): `error.message` names the bad flag or command as typed and
+`error.next_step` is the corrected command when one is close (`olx search --cit X` suggests `--city`). The same
+search flags work on olx, storia, publi24 and imobiliare: `--deal`/`--transaction`, `--kind`/`--property`/`--estate`/`--category`
+(singular or plural values), `--price-min`/`--min-price` and the other bounds, `--limit`/`--amount`/`--count`, `--all`/`--all-pages`.
 
 Required field failures exit 4 with the command and field path. Missing or
 malformed optional fields produce warnings while valid fields stay available.
@@ -152,7 +158,8 @@ usage: olx search [-h] [--json] [--fresh] [--soft-drift] [--max-age SECONDS] [--
        [--city CITY] [--price-min PRICE_MIN] [--price-max PRICE_MAX] [--surface-min
        SURFACE_MIN] [--surface-max SURFACE_MAX] [--currency {EUR,RON}] [--rooms ROOMS]
        [--floor FLOOR] [--seller {private,agency}] [--limit LIMIT | --all] [--cursor CURSOR]
-       [--details] [--sort {price-asc,price-desc,newest}] [--posted-since DATE|Nd]
+       [--details] [--sort {price-asc,price-desc,newest}] [--posted-since DATE|Nd] [--fields
+       A,B]
 ```
 
 **`detail`** — read a public listing by URL
@@ -169,19 +176,20 @@ usage: olx snapshot [-h] [--json] [--fresh] [--soft-drift] [--max-age SECONDS] [
        {jsonl,csv}] [--deal {sale,rent}] [--property {apartment,house,land}] [--county COUNTY]
        [--city CITY] [--price-min PRICE_MIN] [--price-max PRICE_MAX] [--surface-min
        SURFACE_MIN] [--surface-max SURFACE_MAX] [--currency {EUR,RON}] [--rooms ROOMS]
-       [--floor FLOOR] [--seller {private,agency}]
+       [--floor FLOOR] [--seller {private,agency}] [--fields A,B]
 ```
 
 **`diff`** — compare a local snapshot with the previous one for the same search
 
 ```text
-usage: olx diff [-h] [--json] [--format {jsonl,csv}] [--snapshot-id SNAPSHOT_ID]
+usage: olx diff [-h] [--json] [--format {jsonl,csv}] [--snapshot-id SNAPSHOT_ID] [--fields
+       A,B]
 ```
 
 **`history`** — show all local price observations for one numeric listing ID
 
 ```text
-usage: olx history [-h] [--json] [--format {jsonl,csv}] listing_id
+usage: olx history [-h] [--json] [--format {jsonl,csv}] [--fields A,B] listing_id
 ```
 
 **`raw`** — GET the original body of an allowed OLX real estate page
@@ -224,7 +232,7 @@ usage: olx auth-status [-h] [--json] [--profile PROFILE]
 
 ```text
 usage: olx chats [-h] [--json] [--profile PROFILE] [--unread] [--archived] [--buying]
-       [--offset OFFSET]
+       [--offset OFFSET] [--fields A,B]
 ```
 
 **`chat`** — read one of your conversations by its UUID
@@ -263,7 +271,8 @@ usage: olx ad-action [-h] [--json] [--profile PROFILE] [--confirm] [--dry-run] a
 
 ```text
 usage: olx my-ads [-h] [--json] [--profile PROFILE] [--status
-       {active,waiting,unpaid,finished,moderated}] [--limit LIMIT] [--offset OFFSET]
+       {active,waiting,unpaid,finished,moderated}] [--limit LIMIT] [--offset OFFSET] [--fields
+       A,B]
 ```
 
 **`my-ad`** — read one of your own ads by numeric ID, with photo order
