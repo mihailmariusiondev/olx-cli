@@ -3,8 +3,8 @@ name: olx-cli
 description: "Use for any OLX.ro task: search real-estate listings (apartament, casa, teren), read one or a seller's ads, take price snapshots, manage my ads, chats, saved ads and searches, wallet, payments, invoices, ratings and delivery orders. The olx CLI does it with no browser, so never open olx.ro in Chrome for these."
 ---
 
-Check `command -v olx`. If needed, install from the checkout with
-`uv tool install .`. Run `olx --json doctor`. Public reads need no credentials. Read `olx --help` and command-specific help. Start with
+Use the installed `olx` command (`command -v olx`; a mise pin of this repo,
+never run from a checkout). Run `olx --json doctor`. Public reads need no credentials. Read `olx --help` and command-specific help. Start with
 a narrow public search (a town name several places share needs `--county`) and use the returned listing URL for detail. A run
 stops after 20 requests (200 with `--all`, detail pages included) and returns
 `next_cursor` with `truncated`: repeat with `--cursor` to continue;
