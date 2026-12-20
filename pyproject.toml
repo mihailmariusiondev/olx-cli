@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "olx-cli"
+version = "0.2.0"
+license = "MIT"
+license-files = ["LICENSE"]
+description = "OLX.ro real estate client: public reads plus own-account chat and ad commands."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["Protego==0.7.0", "cli-session @ git+https://github.com/mihailmariusiondev/cli-session@d180944e083307ae7352545961dbe4c028a04861"]
+
+[project.scripts]
+olx = "olx_cli.cli:main"
+
+[dependency-groups]
+dev = ["pytest==9.2.0", "pytest-socket==0.8.1"]
+
+[tool.setuptools.package-data]
+olx_cli = ["data/*.json"]
+
+[tool.pytest.ini_options]
+addopts = "--disable-socket"
+testpaths = ["tests"]

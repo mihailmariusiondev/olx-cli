@@ -1,0 +1,37 @@
+# Changelog
+
+## Unreleased
+
+- Live requests are refused outside a mise install (`cli-session`'s installed-copy check runs before every network request, public reads and `curl` calls alike). Requires Python 3.11; new dependency `cli-session`.
+
+- `stats AD_ID`: per-day page views and new conversations of one own ad (the site's "Vezi statisticile" panel, GraphQL `statsHistory`, the last 30 days), with totals.
+
+- `search --county X --city Y` resolves the town inside the county first (the county page, then the town's `slug_ID` page) instead of reading the bare name's page, which was often another county's, before the same two reads: 3 page reads became 2. When the county's first page shows no listing of that town the bare name is still tried. `robots.txt` is now cached for a day (RFC 9309's limit) instead of for `OLX_MAX_AGE`.
+
+- Rule 16 request budget: `search` and `snapshot` stop after 20 network requests per run (200 with `--all`, and for `snapshot`), detail pages included, and return `next_cursor` with `truncated`. `--details` is read inside that budget, one row at a time, so a cut run returns only rows that have their detail. A snapshot cut by the budget is not saved (`snapshot_id` null, a warning). New `--dry-run` on both prints `estimated_requests` and `max_requests` without a request.
+
+- Account pages as commands (`docs/COVERAGE.md` maps every site feature): `profile`, `contact-details`, `wallet`, `packages`, `notification-settings` (`--set KEY=0|1` previews unless `--confirm`), `connected-apps`, `invoice-data`, `gdpr-requests`, `seller-type`, `tax-status`, `kyc`, and the bounded lists `saved-searches`, `favorites`, `payments`, `invoices`, `orders`, `notifications`, `ratings` (`--limit`, `--offset`, `next_cursor`). New public read `seller` for `/oferte/user/<slug>/`.
+- Removed the Chrome remote-debugging path: `auth-login` no longer takes `--cdp-port` or `--with-refresh-token`, and the `websocket-client` dependency is gone; the user's Chrome profile Local Storage files are the only bootstrap (the refresh token they hold is kept and renews the session).
+- A dead refresh chain or a missing session is replaced from the user's Chrome profile Local Storage write-ahead log (no CDP, no browser). The tab's refresh token is shared with the tab (family-revocation risk documented in the README) and each one is used once.
+- Own-account commands: `auth-login`, `auth-status`, `chats`, `chat`, `reply`, `my-ads`, `my-ad`, `edit-ad` (price, description, photo order, replacement of the main photo). Writes preview unless `--confirm`. New dependency `websocket-client`; the commands call `curl` over HTTP/2.
+- Browserless renewal: `auth-login --with-refresh-token` keeps the refresh token and the CLI renews its access token over plain HTTP; `--profile` for named accounts; new `counters`, `mark-read`, `ad-action` (activate, deactivate, finish, remove). Password login needs a browser, so the CLI has none.
+
+- Accept `price.regularPrice: null` (swap "Schimb" ads) instead of reporting drift; a mistyped value still exits 4.
+- Generate the command reference from CLI help and check it in CI.
+
+- Return data with warnings for missing, null, empty or mistyped optional OLX fields by default. Invalid required fields still exit 4 and report the command and field.
+- Validate parsed OLX search and detail responses on every read and report the field path when the response drifts.
+- Add offline and paced live `selftest` with isolated local history.
+- Audited command coverage. All existing commands serve user tasks or provide a read-only escape hatch.
+
+- `search --sort price-asc|price-desc|newest` (OLX's own `search[order]`) and `--posted-since DATE|Nd` (local filter on `created_utc`).
+- A town name several places share plus `--county` now resolves to the town in that county instead of a usage error.
+- `--county`/`--city` help no longer suggests Sibiu.
+
+## 0.2.0 (2026-11-29)
+
+- Release files: MIT `LICENSE`, `SECURITY.md`, this changelog, and licence in `pyproject.toml`.
+
+## 0.1.0
+
+- Read-only client with the JSON envelope (schema 2), documented exit codes, offline `doctor`, cool-down on 403/429/challenges and an offline test suite. Earlier history is in git.

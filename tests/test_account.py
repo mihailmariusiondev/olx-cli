@@ -1,0 +1,471 @@
+"""Own-account commands against synthetic responses; curl is replaced, sockets stay disabled."""
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from cli_session import NotInstalled, installed
+
+from olx_cli import account, cli, client
+
+CONV = "00000000-0000-4000-8000-000000000001"
+ME, THEM = 111, 222
+MESSAGE = {"id": "m1", "user_id": THEM, "user_uuid": "u", "created_at": "2026-01-01T10:00:00+00:00",
+           "read_at": None, "text": "Is it free?", "attachments": [], "sent_from_mobile": False}
+CONVERSATION = {"id": CONV, "user_id": ME, "read_only": False, "archived": False, "unread_count": 1,
+                "respondent": {"id": THEM, "name": "Buyer", "type": "buyer", "blocked": False},
+                "ad": {"id": 900, "title": "Sample ad", "category": {"id": "1", "type": "real_estate"}},
+                "context": {"ignored": "extra fields are dropped"}, "messages": [MESSAGE]}
+AD = {"id": 900, "title": "Sample ad", "status": "ACTIVE", "statusCause": "ACTIVE", "price": "12345", "currency": "EUR",
+      "priceType": "FIXED", "validTo": "2027-01-01T00:00:00+00:00", "activatedAt": "2026-12-01T00:00:00+00:00",
+      "daysToExpire": 25, "editable": True, "canRefreshForFree": False, "photos": ["a", "b"],
+      "stats": {"views": 10, "observed": 1, "phones": 2, "status": "OK"}, "messageCounters": {"total": 1, "new": 1},
+      "reposting": False}
+VIEW = {"id": 900, "category_id": 1167, "courier": False, "city_id": 7, "description": "old text", "person": "Seller",
+        "phone": "0700000000", "title": "Sample ad", "private_business": "private", "latitude": 1.0,
+        "images": [{"id": 1, "filename": "f1-RO", "rotation": 0, "width": 10, "height": 20, "url": "x;s={width}x{height}"},
+                   {"id": 2, "filename": "f2-RO", "rotation": 0, "width": 30, "height": 40, "url": "y;s={width}x{height}"}],
+        "parameters": {"m": "50", "price": {"price": 12345, "free": 0, "exchange": 0, "arranged": 1, "budget": 0, "currency": "EUR"}},
+        "product_safety_regulation": {"placed_before_2024": False}}
+
+
+@pytest.fixture
+def curl(tmp_path, monkeypatch):
+    for suffix in ("CONFIG", "CACHE", "STATE", "DATA"):
+        monkeypatch.setenv(f"XDG_{suffix}_HOME", str(tmp_path / suffix.lower()))
+    monkeypatch.setattr(account.time, "sleep", lambda seconds: None)
+    settings = client.Settings.load()
+    client.json_write(account.auth_file(settings), {"access_token": "SECRET-TOKEN", "expires_at": time.time() + 600})
+    seen = []
+    routes = {}
+
+    class Done:
+        def __init__(self, status, body):
+            text = body if isinstance(body, str) else json.dumps(body) if body is not None else ""
+            self.stdout = text.encode() + b"\n" + str(status).encode()
+
+    def run(argv, input, capture_output, timeout):
+        assert argv == ["curl", "-K", "-"]  # secrets travel on stdin only
+        config = input.decode()
+        url = re.search(r'^url = "(.*)"$', config, re.M)[1]
+        method = re.search(r"^request = (\w+)$", config, re.M)[1]
+        body = re.search(r'^data-raw = "(.*)"$', config, re.M)
+        headers = dict(re.findall(r'^header = "([^:]+): (.*)"$', config, re.M))
+        seen.append({"method": method, "url": url, "headers": headers,
+                     "body": json.loads(body[1].replace('\\"', '"').replace("\\\\", "\\")) if body else None})
+        reply = routes[(method, url.split("?")[0])]
+        return Done(*(reply(seen[-1]) if callable(reply) else reply))
+
+    monkeypatch.setattr(account.subprocess, "run", run)
+    return seen, routes, Done
+
+
+def run_cli(capsys, *argv):
+    code = cli.main(["--json", *argv])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_auth_status_and_expired_token(curl, capsys):
+    code, env = run_cli(capsys, "auth-status")
+    assert code == 0 and env["data"]["logged_in"] is True and "SECRET" not in json.dumps(env)
+    client.json_write(account.auth_file(client.Settings.load()), {"access_token": "x", "expires_at": 1})
+    code, env = run_cli(capsys, "chats")
+    assert (code, env["error"]["code"]) == (3, "auth_required")
+    assert curl[0] == []
+
+
+def test_chats_and_chat_read(curl, capsys):
+    seen, routes, _ = curl
+    routes[("GET", account.CHAT + "/api/conversations")] = (200, {"data": [CONVERSATION], "metadata": {"total_elements": 1}})
+    code, env = run_cli(capsys, "chats", "--unread")
+    row = env["data"]["items"][0]
+    assert code == 0 and env["data"]["total"] == 1
+    assert (row["id"], row["ad_id"], row["unread_count"], row["last_message"]["from"]) == (CONV, 900, 1, "them")
+    assert "context" not in row
+    assert seen[-1]["url"].endswith("?archived=0&my_ads=1&offset=0&unread=1")
+    assert seen[-1]["headers"]["Authorization"] == "Bearer SECRET-TOKEN" and seen[-1]["headers"]["X-Api-Version"] == "2"
+    routes[("GET", f"{account.CHAT}/api/conversations/{CONV}")] = (200, {"data": CONVERSATION})
+    code, env = run_cli(capsys, "chat", CONV)
+    assert env["data"]["items"][0]["text"] == "Is it free?"
+    routes[("GET", f"{account.CHAT}/api/conversations/{CONV}")] = (404, {"message": "Not Found"})
+    code, env = run_cli(capsys, "chat", CONV)
+    assert (code, env["outcome"]) == (0, "not_found")
+
+
+def test_reply_previews_until_confirmed(curl, capsys):
+    seen, routes, _ = curl
+    routes[("POST", f"{account.CHAT}/api/conversations/{CONV}/messages")] = (201, {"data": {"id": "m2"}})
+    for extra in ((), ("--confirm", "--dry-run")):
+        code, env = run_cli(capsys, "reply", CONV, "--text", "Yes, it is", *extra)
+        assert (code, env["outcome"]) == (0, "preview") and seen == []
+        request = env["data"]["requests"][0]
+        assert request["body"]["message"]["text"] == "Yes, it is" and request["url"].endswith(f"{CONV}/messages")
+        assert "Authorization" not in request["headers"]
+    code, env = run_cli(capsys, "reply", CONV, "--text", "Yes, it is", "--confirm")
+    assert env["outcome"] == "sent" and seen[0]["body"]["message"]["text"] == "Yes, it is"
+    assert re.fullmatch(r"[0-9a-f-]{36}", seen[0]["body"]["message"]["message_id"])
+    code, env = run_cli(capsys, "reply", CONV, "--text", " ")
+    assert code == 2
+
+
+def test_ads_and_ad(curl, capsys):
+    seen, routes, _ = curl
+    routes[("POST", account.GRAPHQL)] = lambda r: (200, {"data": {"myAds": (
+        {"ad": AD} if r["body"]["operationName"] == "Ad" else {"ads": {"totalCount": 1, "items": [AD]}})}})
+    routes[("GET", f"{client.ORIGIN}/api/v1/offers/900/posting-view/")] = (200, {"data": VIEW})
+    code, env = run_cli(capsys, "my-ads", "--status", "waiting")
+    row = env["data"]["items"][0]
+    assert (row["status"], row["days_to_expire"], row["views"], row["messages_new"]) == ("ACTIVE", 25, 10, 1)
+    assert seen[-1]["body"]["variables"]["filters"]["status"] == "WAITING" and seen[-1]["headers"]["site"] == "olxro"
+    code, env = run_cli(capsys, "my-ad", "900")
+    assert [i["filename"] for i in env["data"]["images"]] == ["f1-RO", "f2-RO"] and env["data"]["description"] == "old text"
+
+
+def test_stats_per_day(curl, capsys):
+    seen, routes, _ = curl
+    history = {"period": {"from": "2000-01-01T00:00:00+0000", "to": "2000-01-31T00:00:00+0000"},
+               "statistics": [{"date": "2000-01-10T00:00:00+0000", "page_views": 5, "messages": 0},
+                              {"date": "2000-01-11T00:00:00+0000", "page_views": 7, "messages": 2}]}
+    routes[("POST", account.GRAPHQL)] = (200, {"data": {"myAds": {"statsHistory": history}}})
+    code, env = run_cli(capsys, "stats", "900")
+    assert seen[-1]["body"]["variables"] == {"adId": "900"}
+    assert env["data"]["days"][1] == {"date": "2000-01-11", "views": 7, "conversations": 2}
+    assert (env["data"]["from"], env["data"]["totals"]) == ("2000-01-01", {"views": 12, "conversations": 2})
+    routes[("POST", account.GRAPHQL)] = (200, {"data": {"myAds": {"statsHistory": None}}})
+    assert run_cli(capsys, "stats", "901")[1]["outcome"] == "not_found"
+
+
+def edit_routes(routes):
+    routes[("GET", f"{client.ORIGIN}/api/v1/offers/900/posting-view/")] = (200, {"data": VIEW})
+    routes[("GET", f"{client.ORIGIN}/api/v1/users/me/")] = (200, {"data": {"email": "owner@example.invalid"}})
+    routes[("POST", account.GRAPHQL)] = (200, {"data": {"myAds": {"ad": {"id": 900, "reposting": False}}}})
+    routes[("PUT", f"{account.POSTING}/api/v2/offers/900")] = (200, {"data": {"id": 900}})
+
+
+def test_edit_ad_preview_builds_the_exact_put(curl, capsys):
+    seen, routes, _ = curl
+    edit_routes(routes)
+    code, env = run_cli(capsys, "edit-ad", "900", "--price", "90000", "--description", "new text", "--photo-order", "2,1")
+    assert (code, env["outcome"]) == (0, "preview")
+    put = env["data"]["requests"][-1]
+    assert [s["method"] for s in seen] == ["GET", "GET", "POST"]  # reads only: nothing was written
+    assert put["method"] == "PUT" and put["url"] == f"{account.POSTING}/api/v2/offers/900"
+    assert list(put["body"]) == ["brand", "lang", "category_id", "courier", "city_id", "description", "email", "parameters",
+                                 "person", "phone", "images", "title", "private_business", "components_data",
+                                 "product_safety_regulation"]
+    body = put["body"]
+    assert body["parameters"]["price"]["price"] == "90000" and body["description"] == "new text"
+    assert [i["filename"] for i in body["images"]] == ["f2-RO", "f1-RO"]
+    assert body["images"][0]["url"] == "https://frankfurt.apollo.olxcdn.com:443/v1/files/f2-RO/image"
+    assert body["components_data"] == {"reposting": {"action": "ad_changed", "data": '{"reposting":false}'}}
+    assert put["headers"]["postingId"] and "Authorization" not in put["headers"]
+
+
+def test_edit_ad_confirm_sends_only_the_put(curl, capsys):
+    seen, routes, _ = curl
+    edit_routes(routes)
+    code, env = run_cli(capsys, "edit-ad", "900", "--price", "1", "--confirm")
+    assert env["outcome"] == "sent" and seen[-1]["method"] == "PUT" and seen[-1]["body"]["parameters"]["price"]["price"] == "1"
+    assert [s["method"] for s in seen].count("PUT") == 1
+
+
+def test_edit_ad_photo_one_steps_and_validation(curl, tmp_path, capsys):
+    seen, routes, _ = curl
+    edit_routes(routes)
+    png = tmp_path / "p.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (640).to_bytes(4, "big") + (480).to_bytes(4, "big") + b"\0" * 8)
+    code, env = run_cli(capsys, "edit-ad", "900", "--photo-1", str(png))
+    steps = env["data"]["requests"]
+    assert [(s["method"], s["url"]) for s in steps] == [
+        ("POST", client.ORIGIN + "/api/v1/apollo/token"), ("POST", account.APOLLO),
+        ("PUT", account.POSTING + "/api/v2/offers/900")]
+    assert steps[-1]["body"]["images"][0]["width"] == 640 and steps[-1]["body"]["images"][0]["filename"].startswith("<")
+    assert run_cli(capsys, "edit-ad", "900")[0] == 2
+    assert run_cli(capsys, "edit-ad", "900", "--photo-order", "1,1")[0] == 2
+
+
+def test_blocked_response_sets_cooldown(curl, capsys):
+    seen, routes, _ = curl
+    routes[("GET", f"{account.CHAT}/api/conversations")] = (403, None)
+    code, env = run_cli(capsys, "chats")
+    assert (code, env["error"]["code"]) == (5, "blocked")
+    code, env = run_cli(capsys, "chats")
+    assert (code, env["error"]["code"]) == (5, "cooldown") and len(seen) == 1
+
+
+def test_expired_session_is_exit_3(curl, capsys):
+    seen, routes, _ = curl
+    routes[("GET", f"{account.CHAT}/api/conversations")] = (401, None)
+    assert run_cli(capsys, "chats")[0] == 3
+
+
+def png(tmp_path):
+    path = tmp_path / "p.png"
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (640).to_bytes(4, "big") + (480).to_bytes(4, "big") + b"\0" * 8)
+    return path
+
+
+def test_failed_write_after_sending_is_flagged(curl, capsys):
+    seen, routes, _ = curl
+    url = ("POST", f"{account.CHAT}/api/conversations/{CONV}/messages")
+    for reply in ((200, "<html>not json</html>"), (0, None), (502, None), (302, None)):
+        routes[url] = reply
+        code, env = run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")
+        assert code != 0 and env["error"]["write_happened"] is True and env["error"]["retryable"] is False, reply
+        assert "may have been applied" in env["error"]["next_step"]
+
+    def timeout(request):
+        raise subprocess.TimeoutExpired("curl", 90)
+    routes[url] = timeout
+    code, env = run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")
+    assert (code, env["error"]["code"], env["error"]["write_happened"]) == (4, "network", True)
+    routes[url] = (400, {"error": "bad"})  # refused outright: nothing was applied
+    code, env = run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")
+    assert (env["error"]["code"], env["error"]["write_happened"]) == ("rejected", False)
+    routes[url] = (403, None)
+    assert run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")[1]["error"]["write_happened"] is False
+
+
+def test_redirect_on_put_is_not_success(curl, capsys):
+    seen, routes, _ = curl
+    edit_routes(routes)
+    routes[("PUT", f"{account.POSTING}/api/v2/offers/900")] = (302, None)
+    code, env = run_cli(capsys, "edit-ad", "900", "--price", "1", "--confirm")
+    assert (code, env["error"]["code"], env["error"]["write_happened"]) == (4, "unexpected_status", True)
+
+
+def test_photo_one_on_an_ad_without_photos(curl, tmp_path, capsys):
+    seen, routes, _ = curl
+    edit_routes(routes)
+    routes[("GET", f"{client.ORIGIN}/api/v1/offers/900/posting-view/")] = (200, {"data": {**VIEW, "images": []}})
+    code, env = run_cli(capsys, "edit-ad", "900", "--photo-1", str(png(tmp_path)))
+    assert code == 0 and len(env["data"]["requests"][-1]["body"]["images"]) == 1
+
+
+def test_confirmed_photo_path_uploads_then_puts(curl, tmp_path, capsys, monkeypatch):
+    seen, routes, _ = curl
+    edit_routes(routes)
+    routes[("POST", client.ORIGIN + "/api/v1/apollo/token")] = (200, {"data": {"token": "APOLLO-TOKEN", "expiry": "1"}})
+    routes[("POST", account.APOLLO)] = (200, {"data": {"filename": "uploaded-RO"}})
+    code, env = run_cli(capsys, "edit-ad", "900", "--photo-1", str(png(tmp_path)), "--confirm")
+    assert env["outcome"] == "sent"
+    writes = [(s["method"], s["url"]) for s in seen if not (s["method"] == "GET" or s["url"] == account.GRAPHQL)]
+    assert writes == [("POST", client.ORIGIN + "/api/v1/apollo/token"), ("POST", account.APOLLO),
+                      ("PUT", account.POSTING + "/api/v2/offers/900")]
+    upload = next(s for s in seen if s["url"] == account.APOLLO)
+    assert upload["headers"]["Authorization"] == "Bearer APOLLO-TOKEN" and upload["headers"]["Content-Type"] == "image/png"
+    images = seen[-1]["body"]["images"]
+    assert images[0]["filename"] == "uploaded-RO" and images[0]["url"].endswith("/uploaded-RO/image")
+    assert [i["filename"] for i in images[1:]] == ["f2-RO"]
+
+
+def test_expired_token_renews_itself_with_the_refresh_token(curl, capsys):
+    seen, routes, _ = curl
+    path = account.auth_file(client.Settings.load())
+    client.json_write(path, {"access_token": "OLD", "expires_at": 1, "refresh_token": "R1"})
+    routes[("POST", account.AUTH)] = (200, {"access_token": "NEW", "refresh_token": "R2", "expires_in": 1200})
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = (200, {"data": {
+        "active": {"read": 1, "unread": 0}, "buying": {"read": 0, "unread": 0}, "selling": {"read": 1, "unread": 0}}})
+    code, env = run_cli(capsys, "counters")
+    assert code == 0 and env["data"]["selling"] == {"read": 1, "unread": 0}
+    assert seen[0]["url"] == account.AUTH and seen[0]["body"] == {
+        "grant_type": "refresh_token", "client_id": account.CLIENT_ID, "refresh_token": "R1"}
+    assert "Authorization" not in seen[0]["headers"] and seen[1]["headers"]["Authorization"] == "Bearer NEW"
+    saved = client.json_read(path)  # rotation: the new refresh token replaces the old one
+    assert (saved["access_token"], saved["refresh_token"]) == ("NEW", "R2")
+    assert run_cli(capsys, "auth-status")[1]["data"]["renews_itself"] is True
+
+
+def test_refused_refresh_is_a_login_error_not_a_cooldown(curl, capsys):
+    seen, routes, _ = curl
+    client.json_write(account.auth_file(client.Settings.load()), {"access_token": "OLD", "expires_at": 1, "refresh_token": "R1"})
+    routes[("POST", account.AUTH)] = (403, {"error": "invalid_grant", "error_description": "Unknown or invalid refresh token."})
+    code, env = run_cli(capsys, "chats")
+    assert (code, env["error"]["code"]) == (3, "auth_required")
+    assert client.json_read(client.Settings.load().state / "http.json").get("cooldown_until") is None
+    client.json_write(account.auth_file(client.Settings.load()), {"access_token": "OLD", "expires_at": 1})
+    assert run_cli(capsys, "chats")[0] == 3 and len(seen) == 1  # no refresh token: nothing is sent at all
+
+
+def test_profiles_use_separate_token_files(curl, capsys):
+    seen, routes, _ = curl
+    client.json_write(account.auth_file(client.Settings.load(), "shop"), {"access_token": "SHOP", "expires_at": time.time() + 600})
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = (200, {"data": {"active": {}, "buying": {}, "selling": {}}})
+    assert run_cli(capsys, "counters", "--profile", "shop")[0] == 0
+    assert seen[-1]["headers"]["Authorization"] == "Bearer SHOP"
+    assert run_cli(capsys, "counters", "--profile", "../x")[0] == 2
+
+
+def test_mark_read_and_ad_action_preview_then_send(curl, capsys):
+    seen, routes, _ = curl
+    routes[("POST", f"{account.CHAT}/api/conversations/{CONV}/read")] = (200, {})
+    routes[("POST", account.GRAPHQL)] = (200, {"data": {"myAds": {"updateAd": {"adId": 900, "status": "OK"}}}})
+    code, env = run_cli(capsys, "mark-read", CONV)
+    assert env["outcome"] == "preview" and seen == []
+    assert re.fullmatch(r"[0-9a-f-]{36}", env["data"]["requests"][0]["body"]["event_uuid"])
+    assert run_cli(capsys, "mark-read", CONV, "--confirm")[1]["outcome"] == "sent"
+    code, env = run_cli(capsys, "ad-action", "900", "remove")
+    body = env["data"]["requests"][0]["body"]
+    assert env["outcome"] == "preview" and body["variables"] == {"adId": 900, "action": "REMOVE"} and len(seen) == 1
+    assert run_cli(capsys, "ad-action", "900", "finish", "--confirm")[1]["outcome"] == "sent"
+    assert seen[-1]["body"]["variables"]["action"] == "FINISH"
+    assert run_cli(capsys, "ad-action", "900", "explode")[0] == 2
+
+
+def test_image_size_reads_jpeg_and_png(tmp_path):
+    jpg = tmp_path / "a.jpg"
+    jpg.write_bytes(b"\xff\xd8" + b"\xff\xe0\x00\x04\x00\x00" + b"\xff\xc0\x00\x11\x08\x02\x58\x03\x20" + b"\x00" * 12)
+    assert account.image_size(jpg) == (800, 600)
+    png = tmp_path / "a.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + (640).to_bytes(4, "big") + (480).to_bytes(4, "big") + b"\x00" * 8)
+    assert account.image_size(png) == (640, 480)
+
+
+def chrome_profile(tmp_path, entries):
+    """A Local Storage write-ahead log with the Auth0 entries Chrome wrote, oldest first."""
+    log = tmp_path / "chrome" / "Default" / "Local Storage" / "leveldb" / "000001.log"
+    log.parent.mkdir(parents=True)
+    key = b"_https://www.olx.ro\x00\x01@@auth0spajs@@::" + account.CLIENT_ID.encode() + b"::default::openid profile email offline_access"
+    log.write_bytes(b"".join(b"\x00\x01" + key + b"\x80\x04\x01" + json.dumps(e).encode() for e in entries))
+    return tmp_path / "chrome"
+
+
+def entry(access, refresh, left):
+    return {"body": {"access_token": access, "refresh_token": refresh, "expires_in": 1200}, "expiresAt": time.time() + left}
+
+
+def test_the_session_is_read_from_the_user_chromes_log_without_a_browser(curl, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("OLX_CHROME_PROFILE", str(chrome_profile(tmp_path, [entry("OLD", "R0", -50), entry("NEWEST", "R1", 900)])))
+    code, env = run_cli(capsys, "auth-login")
+    assert code == 0 and env["data"]["logged_in"] and "NEWEST" not in json.dumps(env)
+    saved = client.json_read(account.auth_file(client.Settings.load()))
+    assert (saved["access_token"], saved["refresh_token"]) == ("NEWEST", "R1") and account.digest("R1") in saved["used_chrome_tokens"]
+
+
+def test_a_dead_refresh_chain_takes_the_user_chromes_token_once(curl, monkeypatch, tmp_path, capsys):
+    seen, routes, _ = curl
+    monkeypatch.setenv("OLX_CHROME_PROFILE", str(chrome_profile(tmp_path, [entry("EXPIRED", "CR1", -50)])))
+    path = account.auth_file(client.Settings.load())
+    client.json_write(path, {"access_token": "OLD", "expires_at": 1, "refresh_token": "DEAD"})
+    replies = iter([(400, {"error": "invalid_grant"}), (200, {"access_token": "NEW", "refresh_token": "R2", "expires_in": 1200})])
+    routes[("POST", account.AUTH)] = lambda _request: next(replies)
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = (200, {"data": {
+        "active": {"read": 1, "unread": 0}, "buying": {"read": 0, "unread": 0}, "selling": {"read": 1, "unread": 0}}})
+    code, env = run_cli(capsys, "counters")
+    assert code == 0 and [s["body"]["refresh_token"] for s in seen if s["url"] == account.AUTH] == ["DEAD", "CR1"]
+    assert client.json_read(path)["refresh_token"] == "R2"
+    client.json_write(path, {**client.json_read(path), "expires_at": 1, "refresh_token": "DEAD2"})
+    routes[("POST", account.AUTH)] = (400, {"error": "invalid_grant"})
+    code, env = run_cli(capsys, "counters")
+    assert code == 3 and "Open olx.ro once in the user's Chrome" in env["error"]["next_step"]  # CR1 was used already
+
+
+def test_a_removed_or_missing_log_entry_is_no_session(tmp_path):
+    assert account.chrome_entry(tmp_path / "none") is None
+    profile = chrome_profile(tmp_path, [])
+    assert account.chrome_entry(profile) is None
+
+
+def test_a_removal_after_the_last_session_write_means_no_session(tmp_path):
+    profile = chrome_profile(tmp_path, [entry("GONE", "R9", 900)])
+    log = next(profile.glob("Default/Local Storage/leveldb/*.log"))
+    key = b"@@auth0spajs@@::" + account.CLIENT_ID.encode() + b"::default::openid profile email offline_access"
+    log.write_bytes(log.read_bytes() + b"\x00\x00" + key + b"\x8b\n\x01META:https")  # Chrome's delete record: the key, then the next record
+    assert account.chrome_entry(profile) is None
+
+
+ME_ROW = {"id": 7, "uuid": "00000000-0000-4000-8000-0000000000aa", "name": "Owner"}
+O = client.ORIGIN
+
+
+def test_plain_account_reads_use_the_right_urls_and_headers(curl, capsys):
+    seen, routes, _ = curl
+    routes[("GET", f"{O}/api/v1/users/me/")] = (200, {"data": ME_ROW})
+    routes[("GET", f"{O}/api/v1/users/7/contact-details/")] = (200, {"data": {"person": "Owner", "phone": "0700000000"}})
+    routes[("GET", f"{O}/api/v1/users/me/wallet/summary/")] = (200, {"data": {"total": {"value": 0, "unit": "EUR"}}})
+    routes[("GET", f"{account.RPS}/kyc/v2/accounts/{ME_ROW['uuid']}")] = (200, {"data": {"status": "X"}})
+    routes[("GET", f"{account.RPS}/dac7/v2/accounts/tax-status")] = (200, {"data": {"status": {"name": "OK"}}})
+    routes[("GET", "https://trader.olxgroup.com/api/v2/uacc/trader/me/")] = (200, {"userTradingType": "private"})  # no data envelope
+    routes[("GET", f"{O}/api/v1/users/me/paid-products/")] = (200, {"data": []})
+    for name, key in (("profile", "name"), ("contact-details", "phone"), ("wallet", "total"), ("kyc", "status"), ("tax-status", "status"),
+                      ("seller-type", "userTradingType"), ("packages", "items")):
+        code, env = run_cli(capsys, name)
+        assert code == 0 and key in env["data"], name
+    assert [s["url"] for s in seen if "users/7" in s["url"]] == [f"{O}/api/v1/users/7/contact-details/"]
+    last = next(s for s in seen if s["url"].endswith("/dac7/v2/accounts/tax-status"))
+    assert last["url"].endswith("/dac7/v2/accounts/tax-status") and last["headers"]["X-Authenticated-Fetch"] == "true"
+    assert last["headers"]["Authorization"] == "Bearer SECRET-TOKEN" and last["method"] == "GET"
+
+
+def test_account_lists_are_bounded_and_resumable(curl, capsys):
+    seen, routes, _ = curl
+    rows = [{"id": i} for i in range(5)]
+    routes[("GET", f"{O}/api/v1/users/me/observed-searches/")] = (200, {"data": rows, "metadata": {"total_elements": 9}})
+    code, env = run_cli(capsys, "saved-searches", "--limit", "2", "--offset", "3")
+    data = env["data"]
+    assert [r["id"] for r in data["items"]] == [0, 1] and (data["total"], data["truncated"], data["next_cursor"]) == (9, True, 5)
+    assert seen[-1]["url"].endswith("observed-searches/?offset=3")
+    code, env = run_cli(capsys, "saved-searches", "--fields", "id", "--limit", "1")
+    assert env["data"]["items"] == [{"id": 0}]
+    code, env = run_cli(capsys, "saved-searches", "--fields", "idd")
+    assert code == 2 and "id" in env["error"]["next_step"]
+
+
+def test_orders_ratings_favorites_notifications_invoices_payments(curl, capsys):
+    seen, routes, _ = curl
+    routes[("GET", f"{O}/api/v1/users/me/")] = (200, {"data": ME_ROW})
+    routes[("GET", f"{account.RPS}/order-overview/v1/sales")] = (200, {"data": {"entries": [{"id": "o1"}], "total": 1}})
+    code, env = run_cli(capsys, "orders", "--side", "sales")
+    assert env["data"]["items"] == [{"id": "o1"}] and seen[-1]["url"].endswith("/sales?offset=0&limit=50")
+    routes[("GET", f"{account.RATINGS}/v1/protected/olxro/user/me/counters")] = (200, {"receivedRatings": 0, "placedRatings": 0, "pendingRatings": 0})
+    code, env = run_cli(capsys, "ratings")
+    assert env["data"]["pendingRatings"] == 0
+    routes[("GET", f"{account.RATINGS}/v2/protected/olxro/user/me/placedRatings")] = (200, {"totalCount": 0, "entries": []})
+    code, env = run_cli(capsys, "ratings", "--tab", "given")
+    assert (code, env["data"]["items"]) == (0, []) and seen[-1]["url"].endswith("placedRatings?offset=0&limit=50&filterByDeleted=")
+    routes[("POST", f"{O}/apigateway/graphql")] = (200, {"data": {"clientCompatibleObservedAds": {"data": [{"id": 1, "title": "Sample ad"}], "metadata": {"total_elements": 1}}}})
+    code, env = run_cli(capsys, "favorites")
+    assert env["data"]["items"][0]["title"] == "Sample ad" and seen[-1]["body"]["variables"] == {"limit": 50, "offset": 0}
+    routes[("POST", f"{O}/apigateway/graphql")] = (200, {"errors": [{"message": "bad"}]})
+    code, env = run_cli(capsys, "favorites")
+    assert (code, env["error"]["code"]) == (4, "graphql")
+    routes[("GET", f"{account.HUB}/notifications")] = (200, [{"id": "n1"}])
+    routes[("GET", f"{account.HUB}/notifications/newNotificationCount")] = (200, 3)
+    code, env = run_cli(capsys, "notifications", "--limit", "5")
+    assert env["data"]["new"] == 3 and seen[-2]["url"].endswith("notifications?q=5")
+    routes[("GET", f"{O}/api/v1/invoicing/invoiceslist/")] = (200, {"data": {"invoices": [{"download_url": "u"}] * 3, "total_items": 3}})
+    code, env = run_cli(capsys, "invoices", "--limit", "2")
+    assert len(env["data"]["items"]) == 2 and env["data"]["total"] == 3 and seen[-1]["url"].endswith("?user=7&page=1")
+    routes[("GET", f"{O}/api/v1/users/7/payments/")] = (200, {"data": [{"id": 1}], "metadata": {"total_elements": 1}})
+    code, env = run_cli(capsys, "payments")
+    assert env["data"]["items"] == [{"id": 1}] and not env["data"]["truncated"]
+
+
+def test_notification_settings_read_and_gated_write(curl, capsys):
+    seen, routes, _ = curl
+    current = {"emailAdvices": 0, "pushAdvices": 1}
+    url = f"{O}/api/v1/users/me/notifications/"
+    routes[("GET", url)] = (200, {"data": current})
+    routes[("PUT", url)] = (200, {"data": current})
+    code, env = run_cli(capsys, "notification-settings")
+    assert env["data"] == current
+    for extra in ((), ("--confirm", "--dry-run")):
+        code, env = run_cli(capsys, "notification-settings", "--set", "emailAdvices=1", *extra)
+        assert env["outcome"] == "preview" and env["data"]["requests"][0]["body"] == {"emailAdvices": 1, "pushAdvices": 1}
+    assert [s["method"] for s in seen] == ["GET"] * 3  # no write until --confirm
+    code, env = run_cli(capsys, "notification-settings", "--set", "emailAdvices=1", "--confirm")
+    assert env["outcome"] == "sent" and seen[-1]["method"] == "PUT" and seen[-1]["body"] == {"emailAdvices": 1, "pushAdvices": 1}
+    code, env = run_cli(capsys, "notification-settings", "--set", "nope=1")
+    assert code == 2 and "emailAdvices" in env["error"]["message"]
+    code, env = run_cli(capsys, "notification-settings", "--set", "emailAdvices=2")
+    assert code == 2 and "KEY=0 or KEY=1" in env["error"]["message"]
+
+
+def test_curl_call_refused_outside_a_mise_install(curl, monkeypatch):
+    seen, _, _ = curl
+    monkeypatch.setattr(installed, "INSTALLS", Path("/nonexistent"))
+    with pytest.raises(NotInstalled):
+        account.call(client.Client(client.Settings.load()), "GET", "https://www.olx.ro/api/v1/x", bearer=False)
+    assert seen == []
