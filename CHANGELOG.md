@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix `ad-action`: OLX answers a refused action with HTTP 200 and the reason in `updateAd`, and the CLI said `sent`. It is `rejected` (exit 4) now. Any write whose result is unknown (timeout, 5xx, unreadable answer, GraphQL errors) exits 6 with `write_happened: "unknown"` (it was exit 4 and `true`), and a token renewal that fails first no longer counts as a sent write.
+
 - Live requests are refused outside a mise install (`cli-session`'s installed-copy check runs before every network request, public reads and `curl` calls alike). Requires Python 3.11; new dependency `cli-session`.
 
 - `stats AD_ID`: per-day page views and new conversations of one own ad (the site's "Vezi statisticile" panel, GraphQL `statsHistory`, the last 30 days), with totals.

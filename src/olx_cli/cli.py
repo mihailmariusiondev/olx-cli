@@ -21,7 +21,7 @@ from .schema import resource, validate
 EXIT_CODES = {
     0: "ok, empty or not found", 1: "local failure", 2: "usage",
     3: "session required", 4: "upstream unavailable or shape changed",
-    5: "blocked or disallowed by robots.txt",
+    5: "blocked or disallowed by robots.txt", 6: "write sent, outcome unconfirmed",
 }
 
 
@@ -364,7 +364,7 @@ def account_command(args, client):
         plan = account.mark_read_plan(args.conversation) if cmd == "mark-read" else account.action_plan(args.ad_id, args.action)
         if not args.confirm or args.dry_run:
             return account.preview(plan)
-        return "sent", account.send_one(client, plan, "read mark" if cmd == "mark-read" else args.action, cmd)
+        return "sent", account.send_one(client, plan, "read mark", cmd) if cmd == "mark-read" else account.send_action(client, plan, args.ad_id, args.action)
     elif cmd == "reply":
         if not args.text.strip() or len(args.text) > 5000:
             raise usage("The message must have 1 to 5000 characters.")
@@ -512,7 +512,7 @@ def main(argv=None):
                   "data": {"metrics": progress} if client else None, "error": {
                       "code": error.code, "message": str(error), "retryable": error.retryable,
                       "write_happened": error.write_happened, "next_step": error.next_step}}
-        print(json.dumps(result, ensure_ascii=False) if json_mode else f"{error.code}: {error}",
+        print(json.dumps(result, ensure_ascii=False) if json_mode else f"{error.code}: {error}" + (f" {error.next_step}" if error.exit_code == 6 else ""),
               file=sys.stdout if json_mode else sys.stderr)
         return error.exit_code
     warnings = list(dict.fromkeys(client.warnings))

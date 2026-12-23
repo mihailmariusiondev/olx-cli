@@ -213,14 +213,11 @@ def test_failed_write_after_sending_is_flagged(curl, capsys):
     for reply in ((200, "<html>not json</html>"), (0, None), (502, None), (302, None)):
         routes[url] = reply
         code, env = run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")
-        assert code != 0 and env["error"]["write_happened"] is True and env["error"]["retryable"] is False, reply
+        assert code == 6 and env["error"]["write_happened"] == "unknown" and env["error"]["retryable"] is False, reply
         assert "may have been applied" in env["error"]["next_step"]
-
-    def timeout(request):
-        raise subprocess.TimeoutExpired("curl", 90)
     routes[url] = timeout
     code, env = run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")
-    assert (code, env["error"]["code"], env["error"]["write_happened"]) == (4, "network", True)
+    assert (code, env["error"]["code"], env["error"]["write_happened"]) == (6, "network", "unknown")
     routes[url] = (400, {"error": "bad"})  # refused outright: nothing was applied
     code, env = run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")
     assert (env["error"]["code"], env["error"]["write_happened"]) == ("rejected", False)
@@ -233,7 +230,7 @@ def test_redirect_on_put_is_not_success(curl, capsys):
     edit_routes(routes)
     routes[("PUT", f"{account.POSTING}/api/v2/offers/900")] = (302, None)
     code, env = run_cli(capsys, "edit-ad", "900", "--price", "1", "--confirm")
-    assert (code, env["error"]["code"], env["error"]["write_happened"]) == (4, "unexpected_status", True)
+    assert (code, env["error"]["code"], env["error"]["write_happened"]) == (6, "unexpected_status", "unknown")
 
 
 def test_photo_one_on_an_ad_without_photos(curl, tmp_path, capsys):
@@ -301,7 +298,7 @@ def test_profiles_use_separate_token_files(curl, capsys):
 def test_mark_read_and_ad_action_preview_then_send(curl, capsys):
     seen, routes, _ = curl
     routes[("POST", f"{account.CHAT}/api/conversations/{CONV}/read")] = (200, {})
-    routes[("POST", account.GRAPHQL)] = (200, {"data": {"myAds": {"updateAd": {"adId": 900, "status": "OK"}}}})
+    routes[("POST", account.GRAPHQL)] = (200, {"data": {"myAds": {"updateAd": {"adId": 900, "status": "SUCCESS"}}}})
     code, env = run_cli(capsys, "mark-read", CONV)
     assert env["outcome"] == "preview" and seen == []
     assert re.fullmatch(r"[0-9a-f-]{36}", env["data"]["requests"][0]["body"]["event_uuid"])
@@ -312,6 +309,49 @@ def test_mark_read_and_ad_action_preview_then_send(curl, capsys):
     assert run_cli(capsys, "ad-action", "900", "finish", "--confirm")[1]["outcome"] == "sent"
     assert seen[-1]["body"]["variables"]["action"] == "FINISH"
     assert run_cli(capsys, "ad-action", "900", "explode")[0] == 2
+
+
+def update_ad(**fields):
+    return 200, {"data": {"myAds": {"updateAd": {"adId": 900, "status": None, "message": None, "activateResult": None, **fields}}}}
+
+
+@pytest.mark.parametrize("reply", [update_ad(status="FAILED", message="Limit reached"), update_ad(status="LIMIT_ERROR", message="Limit reached"),
+                                   update_ad(activateResult={"status": "error", "code": "error_payment_required"}, message="Limit reached")])
+def test_an_ad_action_olx_refuses_is_not_sent(curl, capsys, reply):
+    seen, routes, _ = curl
+    routes[("POST", account.GRAPHQL)] = reply
+    code, env = run_cli(capsys, "ad-action", "900", "activate", "--confirm")
+    assert (code, env["ok"], env["error"]["code"], env["error"]["write_happened"]) == (4, False, "rejected", False)
+    assert "Limit reached" in env["error"]["message"] and len(seen) == 1
+
+
+def timeout(request):
+    raise subprocess.TimeoutExpired("curl", 90)
+
+
+@pytest.mark.parametrize("reply", [(200, {"errors": [{"message": "downstream timeout"}]}), (200, {"data": {"myAds": {"updateAd": None}}}), (200, None), (200, ["odd"]), (200, {"data": {"myAds": {"updateAd": "odd"}}}), update_ad(activateResult="odd"),
+                                   update_ad(status="UNKNOWN"), update_ad(status="FAILED", activateResult={"status": "error", "code": "error_timeout"}),
+                                   (502, None), (0, None), (200, "<html>not json</html>"), timeout])
+def test_an_ad_action_without_a_clear_answer_is_unconfirmed_and_sent_once(curl, capsys, reply):
+    seen, routes, _ = curl
+    routes[("POST", account.GRAPHQL)] = reply
+    code, env = run_cli(capsys, "ad-action", "900", "finish", "--confirm")
+    assert (code, env["exit_code"], env["ok"], env["error"]["write_happened"], env["error"]["retryable"]) == (6, 6, False, "unknown", False)
+    assert "Not confirmed" in env["error"]["next_step"] and "olx my-ad 900" in env["error"]["next_step"] and len(seen) == 1
+
+
+def test_an_ad_action_that_activates_is_sent(curl, capsys):
+    seen, routes, _ = curl
+    routes[("POST", account.GRAPHQL)] = update_ad(activateResult={"status": "success", "code": "activated_from_free_limit"})
+    assert run_cli(capsys, "ad-action", "900", "activate", "--confirm")[1]["outcome"] == "sent"
+
+
+def test_a_renewal_that_fails_before_the_ad_action_sent_nothing(curl, capsys):
+    seen, routes, _ = curl
+    client.json_write(account.auth_file(client.Settings.load()), {"access_token": "OLD", "expires_at": 0, "refresh_token": "R1"})
+    routes[("POST", account.AUTH)] = (502, None)
+    code, env = run_cli(capsys, "ad-action", "900", "finish", "--confirm")
+    assert (code, env["error"]["write_happened"]) == (4, False) and [r["url"] for r in seen] == [account.AUTH]
 
 
 def test_image_size_reads_jpeg_and_png(tmp_path):

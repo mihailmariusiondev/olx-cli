@@ -180,17 +180,24 @@ def check(status, body, what):
     return body
 
 
-def write(client, method, url, headers, body, what):
-    """The one call that changes the account. If it fails after the request may have left, flag it so nobody retries blindly."""
+def unconfirmed(exc, what, look):
+    """The request may have left and nothing proves what it did: exit 6, never retried."""
+    exc.exit_code, exc.write_happened, exc.retryable = 6, "unknown", False
+    exc.next_step = f"Not confirmed: the {what} may have been applied. Check {look} before repeating it."
+    return exc
+
+
+def write(client, method, url, headers, body, what, look="the ad or conversation"):
+    """The one call that changes the account; returns (status, reply). If it fails after the request may have left, flag it so nobody retries blindly."""
+    token(client)  # renewed here: a renewal that fails sent no write
     try:
         status, reply = call(client, method, url, headers, body)
         check(status, reply, what)
     except Failure as exc:
         if exc.code in ("network", "upstream", "shape_changed", "unexpected_status"):
-            exc.write_happened, exc.retryable = True, False
-            exc.next_step = f"The {what} may have been applied: read it back before sending again."
+            raise unconfirmed(exc, what, look)
         raise
-    return status
+    return status, reply
 
 
 def graphql(client, name, query, variables):
@@ -361,7 +368,7 @@ def run_plan(client, plan, photo):
     if filename:
         image = put["body"]["images"][0]
         image["filename"], image["url"] = filename, image_entry(filename, 0, 0)["url"]
-    status = write(client, "PUT", put["url"], put["headers"], put["body"], "edit")
+    status, _ = write(client, "PUT", put["url"], put["headers"], put["body"], "edit")
     sent.append({"step": "edit", "status": status})
     return {"sent": sent}
 
@@ -372,7 +379,7 @@ def preview(plan):
 
 def send_reply(client, plan):
     step = plan[0]
-    status = write(client, step["method"], step["url"], step["headers"], step["body"], "message")
+    status, _ = write(client, step["method"], step["url"], step["headers"], step["body"], "message")
     return {"sent": [{"step": "reply", "status": status, "message_id": step["body"]["message"]["message_id"]}]}
 
 
@@ -399,10 +406,30 @@ def action_plan(ad_id, action):
                       "variables": {"adId": ad_id, "action": ACTIONS[action]}}}]
 
 
+def send_action(client, plan, ad_id, action):
+    """OLX answers a refused action with HTTP 200 too: the outcome is in updateAd, read as the site's own script does
+    (sent when activateResult.status or updateAd.status is a success)."""
+    request, look = plan[0], f"`olx my-ad {ad_id}`"
+    status, reply = write(client, request["method"], request["url"], request["headers"], request["body"], action, look)
+    try:
+        ad = reply["data"]["myAds"]["updateAd"]
+        result = ad.get("activateResult") or {}
+        result.get("status")
+    except (KeyError, TypeError, AttributeError):  # GraphQL errors, no updateAd or another shape: no proof either way
+        ad = result = {}
+    if result.get("status") == "success" or ad.get("status") == "SUCCESS":
+        return {"sent": [{"step": "ad-action", "status": status}]}
+    answer = json.dumps(reply, ensure_ascii=False)[:300]
+    refused = result.get("status") == "error" or ad.get("status") in ("ERROR_VALIDATION", "FAILED", "FAILED_CLIENT_ERROR", "LIMIT_ERROR")
+    if refused and result.get("code") not in ("error_timeout", "error_unknown"):
+        raise upstream("rejected", f"OLX refused {action}: {answer}")
+    raise unconfirmed(upstream("upstream", f"OLX did not say whether {action} was applied: {answer}"), action, look)
+
+
 def send_one(client, plan, what, step):
-    """Send a one-request plan through the write path; the reply is returned as the step result."""
+    """Send a one-request plan through the write path."""
     request = plan[0]
-    status = write(client, request["method"], request["url"], request["headers"], request["body"], what)
+    status, _ = write(client, request["method"], request["url"], request["headers"], request["body"], what)
     return {"sent": [{"step": step, "status": status}]}
 
 

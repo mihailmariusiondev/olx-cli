@@ -28,7 +28,7 @@ MAX_BODY = 16 * 1024 * 1024
 
 
 class Failure(Exception):
-    write_happened = False  # set when the failing call was a write that may have been applied
+    write_happened = False  # "unknown" when the failing call was a write that may have been applied
 
     def __init__(self, exit_code, code, message, next_step, retryable=False):
         super().__init__(message)

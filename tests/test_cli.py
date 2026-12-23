@@ -86,7 +86,7 @@ def test_doctor_and_drift(setup, capsys):
     assert cli.main(["--json", "doctor"]) == 0
     doc = envelope(capsys)["data"]
     assert (doc["auth_source"], doc["secret_names"], doc["robots"]["status"]) == ("none", [], "not_cached")
-    assert set(doc["exit_codes"]) == set("012345")
+    assert set(doc["exit_codes"]) == set("0123456")
     assert cli.main(["drift", "--json"]) == 0
     assert envelope(capsys)["data"]["coverage"]["implemented"] == 4
     assert not calls

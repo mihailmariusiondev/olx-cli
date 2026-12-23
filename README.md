@@ -96,9 +96,10 @@ nothing unless you pass `--confirm`; `--dry-run` forces the preview. `edit-ad` r
 the edit form first (three read requests) so the preview is the complete request the
 site's own form sends. The responses of the write requests, `mark-read`, `ad-action`
 and the photo upload (`--photo-1`) were never observed live, so a first real send
-should be watched. If a write fails after it may have left (timeout, unreadable or
-redirect reply), the error has `write_happened: true`: read the ad or conversation
-back before sending again.
+should be watched. If a write fails after it may have left (timeout, 5xx, unreadable or
+redirect reply, or an `ad-action` answer without a result), the command exits 6 with
+`write_happened: "unknown"`: read the ad or conversation back before sending again.
+OLX refuses an `ad-action` with HTTP 200 too; that is `rejected`, exit 4.
 
 The requests go through `curl` over HTTP/2, which must be installed.
 The token reaches curl

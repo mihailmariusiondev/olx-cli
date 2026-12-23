@@ -31,6 +31,6 @@ before confirming. One request at a time; on exit 5 wait for the cooldown.
 ## Traps
 
 - Pipes: `set -o pipefail` first, or the exit code you see is the pipe's, not the CLI's. Never `| head -c N` on JSON (it cuts the envelope mid-object): use `--json | jq '...'` or the limit flag (`--limit N`).
-- Exit codes: 0 ok (empty or not found too), 1 local failure, 2 usage, 3 login needed, 4 upstream down or page shape changed, 5 blocked or robots.txt (stop, never loop). Read `ok`, `outcome`, `exit_code` and the `next_step` hint of the JSON envelope, not the message text.
+- Exit codes: 0 ok (empty or not found too), 1 local failure, 2 usage, 3 login needed, 4 upstream down or page shape changed, 5 blocked or robots.txt (stop, never loop), 6 write sent but not confirmed (`write_happened: "unknown"`: run the check in `next_step`, never resend first). Read `ok`, `outcome`, `exit_code` and the `next_step` hint of the JSON envelope, not the message text.
 - Search flags match the sibling CLIs (storia, publi24, imobiliare): `olx --json search --county Cluj --deal rent --kind apartments --price-max 500 --limit 5`; `--transaction`, `--property`, `--estate`, `--category`, `--max-price`, `--amount`, `--all-pages` are accepted aliases. `--fields id,price` trims each row. A wrong flag exits 2 with the corrected command in `error.next_step`.
 - `olx --json detail LISTING_URL` reads one listing; `olx --json my-ads` and `chats` need the login (exit 3 = log in again). Writes (`reply`, `edit-ad`, `ad-action`, `notification-settings --set`) preview until `--confirm`.
