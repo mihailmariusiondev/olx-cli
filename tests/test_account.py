@@ -331,7 +331,7 @@ def timeout(request):
 
 @pytest.mark.parametrize("reply", [(200, {"errors": [{"message": "downstream timeout"}]}), (200, {"data": {"myAds": {"updateAd": None}}}), (200, None), (200, ["odd"]), (200, {"data": {"myAds": {"updateAd": "odd"}}}), update_ad(activateResult="odd"),
                                    update_ad(status="UNKNOWN"), update_ad(status="FAILED", activateResult={"status": "error", "code": "error_timeout"}),
-                                   (502, None), (0, None), (200, "<html>not json</html>"), timeout])
+                                   (408, None), (502, None), (0, None), (200, "<html>not json</html>"), timeout])
 def test_an_ad_action_without_a_clear_answer_is_unconfirmed_and_sent_once(curl, capsys, reply):
     seen, routes, _ = curl
     routes[("POST", account.GRAPHQL)] = reply

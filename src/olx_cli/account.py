@@ -176,7 +176,7 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None):
 def check(status, body, what):
     if not 200 <= status < 300:
         detail = json.dumps(body, ensure_ascii=False)[:300] if body else ""
-        raise upstream("rejected" if status >= 400 else "unexpected_status", f"OLX refused {what} (HTTP {status}) {detail}".strip())
+        raise upstream("rejected" if status >= 400 and status != 408 else "unexpected_status", f"OLX refused {what} (HTTP {status}) {detail}".strip())
     return body
 
 
