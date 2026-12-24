@@ -135,8 +135,9 @@ def quote(text):
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r") + '"'
 
 
-def call(client, method, url, headers=None, body=None, bearer=True, raw=None):
-    """One paced request. Returns (status, parsed JSON or None). 401 -> exit 3, 403/429 -> cooldown and exit 5."""
+def call(client, method, url, headers=None, body=None, bearer=True, raw=None, write=None):
+    """One paced request. Returns (status, parsed JSON or None). 401 -> exit 3, 403/429 -> cooldown and exit 5.
+    `write` is (what, where to read it back) of a write, kept in client.wrote once it leaves."""
     head = {"User-Agent": AGENT, "Accept": "application/json", **(headers or {})}
     if bearer:
         head["Authorization"] = "Bearer " + token(client)
@@ -151,6 +152,7 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None):
     config += 'write-out = "\\n%{http_code}"\n'
     with client.gate() as state:
         client.pause(state, max(client.interval, 2))
+        client.wrote = write or client.wrote
         try:
             done = subprocess.run(["curl", "-K", "-"], input=config.encode(), capture_output=True, timeout=90)
         except (OSError, subprocess.TimeoutExpired):
@@ -160,7 +162,7 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None):
         client.requests += 1
         text, _, code = done.stdout.rpartition(b"\n")
         status = int(code or 0)
-        if status in (403, 429) and not text.lstrip().startswith(b'{"error"'):  # Auth0 answers its JSON errors with 403
+        if status == 429 or status == 403 and not text.lstrip().startswith(b'{"error"'):  # Auth0 answers its JSON errors with 403
             client.stamp(state, cooldown_until=time.time() + (3600 if status == 429 else 21600), exit_code=5)
             raise Failure(5, "blocked", f"OLX returned HTTP {status}.", "Wait for the cooldown to expire.", True)
     if status == 401:
@@ -176,7 +178,7 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None):
 def check(status, body, what):
     if not 200 <= status < 300:
         detail = json.dumps(body, ensure_ascii=False)[:300] if body else ""
-        raise upstream("rejected" if status >= 400 and status not in (403, 408) else "unexpected_status", f"OLX refused {what} (HTTP {status}) {detail}".strip())
+        raise upstream("rejected" if status >= 400 and status not in (403, 408, 429) else "unexpected_status", f"OLX refused {what} (HTTP {status}) {detail}".strip())
     return body
 
 
@@ -191,8 +193,10 @@ def write(client, method, url, headers, body, what, look):
     """The one call that changes the account; returns (status, reply). If it fails after the request may have left, flag it so nobody retries blindly."""
     token(client)  # renewed here: a renewal that fails sent no write
     try:
-        status, reply = call(client, method, url, headers, body)
+        status, reply = call(client, method, url, headers, body, write=(what, look))
         check(status, reply, what)
+        if isinstance(reply, dict) and (reply.get("error") or reply.get("errors")):
+            raise upstream("unexpected_status", f"OLX answered {what} with HTTP {status} and an error: {json.dumps(reply, ensure_ascii=False)[:300]}")
     except Failure as exc:
         if exc.code in ("network", "upstream", "shape_changed", "unexpected_status", "blocked"):  # not "cooldown": nothing was sent
             raise unconfirmed(exc, what, look)

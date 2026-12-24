@@ -7,8 +7,10 @@ from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
+import signal
 import sqlite3
 import sys
+import traceback
 from importlib.metadata import version
 
 from cli_session.cli import hint
@@ -453,6 +455,7 @@ def export(rows, fmt, stream):
 
 
 def main(argv=None):
+    signal.signal(signal.SIGTERM, signal.default_int_handler)  # a stopped write still gets its envelope
     argv = list(sys.argv[1:] if argv is None else argv)
     ARGV[:] = argv
     json_mode = "--json" in argv[:argv.index("--")] if "--" in argv else "--json" in argv
@@ -484,6 +487,13 @@ def main(argv=None):
                         "Check filesystem permissions and available disk space.")
     except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
         error = upstream("shape_changed", "OLX or local state contains an unexpected value.")
+    except KeyboardInterrupt:
+        error = Failure(1, "local_error", "Interrupted.", "Run the command again.")
+    except Exception as exc:
+        traceback.print_exc()
+        error = Failure(1, "local_error", f"Unexpected error ({type(exc).__name__}).", "Report it with the trace on stderr.")
+    if client and client.wrote and error and error.code not in ("rejected", "auth_required") and error.exit_code != 6:  # only a refusal or a sign-out proves nothing changed
+        error = account.unconfirmed(error, *client.wrote)
     if client:
         progress.update(requests=client.requests, cache_hits=client.cache_hits)
     if error:

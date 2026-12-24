@@ -151,6 +151,7 @@ class Client:
         self.requests = 0
         self.cache_hits = 0
         self.policy = None
+        self.wrote = None  # (what, where to read it back) once a write left; whatever fails after that is unconfirmed
         self.clock = settings.state / "http.json"
 
     def cache_path(self, url):

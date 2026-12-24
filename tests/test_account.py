@@ -1,6 +1,8 @@
 """Own-account commands against synthetic responses; curl is replaced, sockets stay disabled."""
 import json
+import os
 import re
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -223,7 +225,7 @@ def test_failed_write_after_sending_is_flagged(curl, capsys):
     assert (env["error"]["code"], env["error"]["write_happened"]) == ("rejected", False)
 
 
-@pytest.mark.parametrize("answer", [(403, None), (429, None), (403, {"error": "forbidden"})])
+@pytest.mark.parametrize("answer", [(403, None), (429, None), (403, {"error": "forbidden"}), (429, {"error": "x"})])
 def test_a_write_olx_blocks_is_unconfirmed(curl, capsys, answer):
     """A 403 has come back for a change that was applied."""
     seen, routes, _ = curl
@@ -235,7 +237,34 @@ def test_a_write_olx_blocks_is_unconfirmed(curl, capsys, answer):
         error = env["error"]
         assert (code, env["outcome"], error["code"], error["write_happened"], error["retryable"]) == (6, "unconfirmed", "upstream", "unknown", False)
         assert look in error["next_step"]
+        assert (client.json_read(client.Settings.load().state / "http.json").get("cooldown_until", 0) > time.time()) == (answer != (403, {"error": "forbidden"}))
     assert [s["method"] for s in seen].count("PUT") == 1
+
+
+@pytest.mark.parametrize("stop", ["disk", "bug", "interrupt", "sigterm", "error-200"])
+def test_whatever_stops_the_command_once_the_write_left_is_unconfirmed(curl, capsys, monkeypatch, stop):
+    seen, routes, _ = curl
+
+    def reply(request):
+        if stop == "sigterm":
+            os.kill(os.getpid(), signal.SIGTERM)
+        if stop in ("bug", "interrupt"):
+            raise ZeroDivisionError if stop == "bug" else KeyboardInterrupt
+        if stop == "disk":
+            monkeypatch.setattr(client, "json_write", lambda *_: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+        return 200, {"errors": [{"message": "x"}]} if stop == "error-200" else {}
+    routes[("POST", f"{account.CHAT}/api/conversations/{CONV}/messages")] = reply
+    old = signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(RuntimeError("nobody turned SIGTERM into an envelope")))
+    try:
+        code, env = run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")
+        assert (code, env["outcome"], env["error"]["code"], env["error"]["write_happened"]) == (6, "unconfirmed", "upstream", "unknown"), env
+        assert f"olx chat {CONV}" in env["error"]["next_step"] and len(seen) == 1
+        if stop in ("bug", "interrupt", "sigterm"):  # the same stop in a read wrote nothing
+            routes[("GET", f"{account.CHAT}/api/conversations")] = reply
+            code, env = run_cli(capsys, "chats")
+            assert (code, env["error"]["code"], env["error"]["write_happened"]) == (1, "local_error", False)
+    finally:
+        signal.signal(signal.SIGTERM, old)
 
 
 def test_a_cooldown_that_was_already_running_sent_nothing(curl, capsys):
