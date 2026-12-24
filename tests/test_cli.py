@@ -99,7 +99,8 @@ def test_doctor_and_drift(setup, capsys):
 
 
 def test_search_detail_cache_and_filters(setup, capsys):
-    _, calls, _ = setup
+    routes, calls, _ = setup
+    routes[ROUTE + "?currency=EUR"] = routes[ROUTE]
     assert cli.main(["--json", "search", "--city", "Sibiu", "--details",
                      "--price-min", "70000", "--price-max", "80000", "--currency", "eur",
                      "--rooms", "2", "--surface-min", "52", "--floor", "parter", "--seller", "private"]) == 0
@@ -110,12 +111,12 @@ def test_search_detail_cache_and_filters(setup, capsys):
     assert row["price_per_m2"] == 1538.46
     assert row["source_url"] == DETAIL and row["retrieved_utc"] and row["detail_status"] == "found"
     assert row["views"] is None and row["previous_price"] is None
-    assert data["metrics"]["requests"] == 3 and calls == [client.ROBOTS, ROUTE, DETAIL]
+    assert data["metrics"]["requests"] == 3 and calls == [client.ROBOTS, ROUTE + "?currency=EUR", DETAIL]
     assert cli.main(["detail", DETAIL, "--json"]) == 0
     assert envelope(capsys)["data"]["metrics"]["requests"] == 0
     assert cli.main(["search", "--city", "Sibiu", "--rooms", "3", "--json"]) == 0
     assert envelope(capsys)["outcome"] == "empty"
-    assert calls == [client.ROBOTS, ROUTE, DETAIL]
+    assert calls == [client.ROBOTS, ROUTE + "?currency=EUR", DETAIL, ROUTE]
 
 
 def test_detail_preserves_displayed_and_converted_prices(setup, capsys):
@@ -278,6 +279,47 @@ def test_sort_and_posted_since(setup, capsys):
     assert envelope(capsys)["outcome"] == "empty"
     assert cli.main(["--json", "search", "--posted-since", "yesterday"]) == 2
     capsys.readouterr()
+
+
+def test_currency_is_asked_of_the_site_and_hides_no_ad(setup, capsys):
+    """The list shows real estate in EUR, so `--currency RON` used to filter every ad out and answer "empty"."""
+    routes, calls, fixture = setup
+    lei = copy.deepcopy(fixture["search"])
+    ads = lei["listing"]["listing"]["ads"]
+    ads[0]["price"].update(displayValue="404 800,50 lei", regularPrice={"value": 404800, "currencyCode": "RON"})
+    ads.append({**copy.deepcopy(ads[0]), "id": ads[0]["id"] + 1, "price": {"displayValue": "Schimb", "regularPrice": None}})
+    routes[ROUTE + "?currency=RON"] = html(lei)
+    assert cli.main(["--json", "search", "--city", "Sibiu", "--currency", "RON"]) == 0
+    assert [(r["price"], r["currency"]) for r in envelope(capsys)["data"]["items"]] == [(404800.5, "RON"), (None, None)]
+    assert cli.main(["--json", "search", "--city", "Sibiu", "--currency", "RON", "--price-min", "400000"]) == 0
+    assert len(envelope(capsys)["data"]["items"]) == 1
+    routes[ROUTE + "?currency=RON"] = html(fixture["search"])  # the site ignored the parameter
+    assert cli.main(["--json", "search", "--city", "Sibiu", "--currency", "RON", "--fresh"]) == 4
+    assert envelope(capsys)["error"]["code"] == "drift"
+
+
+@pytest.mark.parametrize("where", [["--city", "Sibbiu"], ["--county", "Sibbiu"], ["--county", "Sibiu", "--city", "Sibbiu"]])
+def test_an_unknown_place_is_an_error_not_an_empty_answer(setup, capsys, where):
+    routes, _, fixture = setup
+    base = ROUTE.removesuffix("sibiu/")
+    routes.update({base + "sibbiu/": 404, base + "sibbiu-judet/": 404, base + "sibiu-judet/": html(fixture["search"])})
+    assert cli.main(["--json", "search", *where]) == 2
+    assert "'sibbiu'" in envelope(capsys)["error"]["message"]
+
+
+def test_a_bare_town_name_says_which_county_was_read(setup, capsys):
+    """OLX answers a name several towns share with one of them: an empty page there says nothing about the others."""
+    routes, _, fixture = setup
+    assert cli.main(["--json", "search", "--city", "Sibiu"]) == 0
+    assert any("OLX read sibiu in sibiu county" in w for w in envelope(capsys)["data"]["warnings"])
+    fixture["search"]["listing"]["listing"].update(ads=[], totalElements=0, visibleElements=0, totalPages=0)
+    empty = routes[ROUTE] = html(fixture["search"])
+    assert cli.main(["--json", "search", "--city", "Sibiu", "--fresh"]) == 2
+    assert "--county" in envelope(capsys)["error"]["message"]
+    routes[ROUTE.replace("sibiu/", "sibiu-judet/")] = empty
+    assert cli.main(["--json", "search", "--county", "Sibiu", "--city", "Sibiu"]) == 0  # the county is certain: really empty
+    result = envelope(capsys)
+    assert result["outcome"] == "empty" and not any("OLX read" in w for w in result["data"].get("warnings", []))
 
 
 def test_shared_city_name_resolves_inside_the_county(setup, capsys):
@@ -453,8 +495,8 @@ def test_public_url_gate(setup, capsys, url):
 def test_snapshot_safe_rejections(setup, capsys):
     routes, _, fixture = setup
     routes[ROUTE] = 404
-    assert cli.main(["snapshot", "--json", "--city", "Sibiu"]) == 4
-    assert envelope(capsys)["error"]["code"] == "snapshot_missing"
+    assert cli.main(["snapshot", "--json", "--city", "Sibiu"]) == 2
+    assert "sibiu" in envelope(capsys)["error"]["message"]
     listing = fixture["search"]["listing"]["listing"]
     listing.update(visibleElements=2, totalElements=1)
     routes[ROUTE] = html(fixture["search"])

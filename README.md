@@ -48,9 +48,14 @@ nothing. `--dry-run` sends nothing and prints `estimated_requests` and
 `max_requests`. The estimate assumes 40 rows per page (no capture of the
 page size exists).
 
-Price bounds use each listing's displayed amount. Add `--currency` to compare
-one currency. The source payload's converted price, when available, appears
-separately as `site_regular_price` and `site_regular_currency`. `--rooms 4`
+Price bounds use the amount OLX shows in its list, which for real estate is in
+EUR whatever the ad was priced in. `--currency RON` asks OLX to show (and so
+to compare) every price in lei; it hides no ad. `detail` and `--details` show
+the ad's own currency. `site_regular_price` and `site_regular_currency` hold
+the source payload's second price.
+A `--city` name without `--county` reads the town OLX picks among namesakes:
+`data.warnings` names its county, and when it has no ads the command exits 2
+and asks for `--county`. A town or county OLX does not have exits 2 too. `--rooms 4`
 includes the site's four-or-more category. The agency filter uses OLX's
 business-seller flag.
 

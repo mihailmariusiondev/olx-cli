@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix false empty answers in `search` and `snapshot`: `--currency` is now sent to OLX, which converts every price (`--currency RON` used to filter out everything, since the list shows EUR). A town or county OLX does not have exits 2 instead of answering `empty`. A `--city` without `--county` names the county that was read, and exits 2 when that town has no ads, since OLX may have picked a namesake.
+
 - HTTP 408 on a write is unconfirmed (exit 6), not a refusal.
 
 - Fix `ad-action`: OLX answers a refused action with HTTP 200 and the reason in `updateAd`, and the CLI said `sent`. It is `rejected` (exit 4) now. Any write whose result is unknown (timeout, 5xx, unreadable answer, GraphQL errors) exits 6 with `write_happened: "unknown"` (it was exit 4 and `true`), and a token renewal that fails first no longer counts as a sent write.

@@ -202,7 +202,8 @@ def parser():
                 for bound, label in (("min", "lower"), ("max", "upper")):
                     cmd.add_argument(f"--{field}-{bound}", f"--{bound}-{field}", type=nonnegative,
                                      help=f"inclusive {label} {field} bound in {unit}; omit when unspecified")
-            cmd.add_argument("--currency", type=str.upper, choices=("EUR", "RON"))
+            cmd.add_argument("--currency", type=str.upper, choices=("EUR", "RON"),
+                             help="show every price converted by OLX to this currency, price bounds included; it hides no ad (default: OLX's own choice, EUR for real estate)")
             cmd.add_argument("--rooms", type=positive, help="number of rooms (4 includes OLX's 4+ category)")
             cmd.add_argument("--floor", help="floor number or OLX label, for example parter")
             cmd.add_argument("--seller", choices=("private", "agency"))
@@ -411,8 +412,6 @@ def execute(args, client, progress):
                                None if snapshot else args.cursor, details, progress,
                                None if snapshot else args.sort, None if snapshot else args.posted_since, budget)
         if snapshot:
-            if progress["pages"] == 0:
-                raise upstream("snapshot_missing", "OLX returned no verifiable search page.")
             if data["site_capped"]:
                 raise upstream("snapshot_capped", "OLX truncated the search. Use a narrower location.")
             if data["next_cursor"]:  # a partial snapshot would make diff report the unread rest as removed

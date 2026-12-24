@@ -246,7 +246,8 @@ class Search:
     def url(self, page, sort=None):
         location = self.city or (self.county + "-judet" if self.county else "")
         path = "/".join(filter(None, ("imobiliare", self.category, location)))
-        params = {**({"search[order]": SORTS[sort]} if sort else {}), **({"page": page} if page > 1 else {})}
+        params = {**({"search[order]": SORTS[sort]} if sort else {}), **({"currency": self.currency} if self.currency else {}),
+                  **({"page": page} if page > 1 else {})}
         return f"{ORIGIN}/{path}/" + ("?" + urlencode(params) if params else "")
 
     def matches(self, row):
@@ -259,8 +260,6 @@ class Search:
                 return False
             if hi is not None and (value is None or value > hi):
                 return False
-        if self.currency and row["currency"] != self.currency:
-            return False
         if self.rooms is not None and (
             row["rooms"] != self.rooms and not (self.rooms == 4 and row["rooms_min"] == 4)
         ):
@@ -318,7 +317,9 @@ def search(client, query, limit, cursor, with_details, progress, sort=None, post
         if page is None:
             if page_n != 1:
                 raise upstream("pagination", "An expected OLX results page disappeared.")
-            break
+            if query.city or query.county:
+                raise usage(f"OLX has no page for {query.city or query.county!r}: check the spelling of the town or county, or use the town's slug_ID.")
+            raise upstream("upstream", "OLX no longer has this category page.")
         state, build = decode(page, "search", client)
         if build:
             builds.add(build)
@@ -341,6 +342,11 @@ def search(client, query, limit, cursor, with_details, progress, sort=None, post
             location_identity is not None and identity != location_identity
         ) or listing["pageNumber"] != page_n - 1:
             raise upstream("pagination", "OLX returned a different category, location or page.")
+        if query.city and not query.county and location_identity is None and not re.search(r"_\d+$", query.city):
+            read = f"OLX read {query.city} in {region_slug} county"
+            if not listing["visibleElements"]:  # maybe a namesake: an empty answer would be about the wrong town
+                raise usage(f"{read}, where there are no such ads. Pass --county: another county may have a town of that name.")
+            client.warnings.append(f"{read}. If you meant a town of the same name elsewhere, add --county.")
         location_identity = identity
         progress["site_visible_count"] = listing["visibleElements"]
         progress["site_page_count"] = listing["totalPages"]
@@ -353,6 +359,8 @@ def search(client, query, limit, cursor, with_details, progress, sort=None, post
             if row["id"] in seen:
                 continue
             seen.add(row["id"])
+            if query.currency and row["currency"] not in (None, query.currency):  # dropping it would hide a real ad
+                raise drift(client.command, f"ad {row['id']} price", f"is not in {query.currency}, the currency asked for")
             path = row["category_path"] or ""
             if (path != category_path and not path.startswith(category_path + "/")) or (
                 identity[0] and row["county_id"] != identity[0]

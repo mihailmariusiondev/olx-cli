@@ -27,7 +27,7 @@ def run(settings, live, execute, parser):
     results = []
     listing = snapshot = None
     source = Client if live else FixtureClient
-    search = ["--city", "ocna-sibiului" if live else "sibiu"]
+    search = ["--city", "ocna-sibiului_33457" if live else "sibiu"]
 
     def probe(name, *flags, reason=None):
         if reason:
