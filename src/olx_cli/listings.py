@@ -5,7 +5,7 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode, urlsplit
 
 from .client import ORIGIN, Failure, eligible, upstream, usage
@@ -251,16 +251,18 @@ class Search:
         return f"{ORIGIN}/{path}/" + ("?" + urlencode(params) if params else "")
 
     def matches(self, row):
+        """True, False, or None when the ad does not state its rooms, price or surface (and no other filter rules it out)."""
+        unknown = self.rooms is not None and row["rooms"] is None and row["rooms_min"] is None
         for field, lo, hi in (
             ("price", self.price_min, self.price_max),
             ("usable_m2", self.surface_min, self.surface_max),
         ):
             value = row[field]
-            if lo is not None and (value is None or value < lo):
+            if value is None:
+                unknown = unknown or lo is not None or hi is not None
+            elif lo is not None and value < lo or hi is not None and value > hi:
                 return False
-            if hi is not None and (value is None or value > hi):
-                return False
-        if self.rooms is not None and (
+        if self.rooms is not None and not unknown and (
             row["rooms"] != self.rooms and not (self.rooms == 4 and row["rooms_min"] == 4)
         ):
             return False
@@ -268,7 +270,14 @@ class Search:
             str(row["floor"]), label(str(row["floor_label"])), label(str(row["floor_key"])),
         ):
             return False
-        return self.seller is None or row["seller_type"] == self.seller
+        return (None if unknown else True) if self.seller in (None, row["seller_type"]) else False
+
+
+def since_utc(text):
+    """YYYY-MM-DD or Nd -> UTC ISO start, compared as a string with each row's created_utc."""
+    if re.fullmatch(r"\d{1,4}d", text):
+        return (datetime.now(timezone.utc) - timedelta(days=int(text[:-1]))).isoformat()
+    return datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=timezone.utc).isoformat()
 
 
 def county_city(client, query):
@@ -290,6 +299,7 @@ def search(client, query, limit, cursor, with_details, progress, sort=None, post
     # sort and posted_since stay out of Search: its fields are the snapshot scope that `diff` matches on
     scope = {**vars(query), **({"sort": sort} if sort else {}), **({"posted_since": posted_since} if posted_since else {})}
     fingerprint = hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()[:16]
+    posted_since = posted_since and since_utc(posted_since)
     page_n, index = 1, 0
     if cursor:
         match = re.fullmatch(r"([a-f0-9]{16}):([1-9]\d{0,5}):(\d{1,6})", cursor)
@@ -300,6 +310,7 @@ def search(client, query, limit, cursor, with_details, progress, sort=None, post
     next_cursor = None
     location_identity = None
     capped = False
+    unverified = 0
     start = client.requests
     if query.city and query.county and not re.search(r"_\d+$", query.city):  # a slug_ID is already exact
         # An explicit county means the name is shared: resolve it inside the county first (the web picks county, then town). The bare name's page
@@ -364,9 +375,13 @@ def search(client, query, limit, cursor, with_details, progress, sort=None, post
             path = row["category_path"] or ""
             if (path != category_path and not path.startswith(category_path + "/")) or (
                 identity[0] and row["county_id"] != identity[0]
-            ) or (identity[1] and row["city_id"] != identity[1]) or not query.matches(row) or (
+            ) or (identity[1] and row["city_id"] != identity[1]) or (
                 posted_since and (row["created_utc"] or "") < posted_since
             ):
+                continue
+            match = query.matches(row)
+            unverified += match is None
+            if not match:
                 continue
             if with_details:
                 if not eligible(row["url"]) or not urlsplit(row["url"]).path.startswith("/d/oferta/"):
@@ -398,6 +413,6 @@ def search(client, query, limit, cursor, with_details, progress, sort=None, post
         page_n += 1
         index = 0
     return {
-        "items": rows, "next_cursor": next_cursor, "max_requests": budget, "site_capped": capped,
+        "items": rows, "unverified": unverified, "next_cursor": next_cursor, "max_requests": budget, "site_capped": capped,
         "web_builds": sorted(builds), "query": scope,
     }

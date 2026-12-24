@@ -292,6 +292,27 @@ def test_sort_and_posted_since(setup, capsys):
     assert envelope(capsys)["outcome"] == "empty"
     assert cli.main(["--json", "search", "--posted-since", "yesterday"]) == 2
     capsys.readouterr()
+    ads = fixture["search"]["listing"]["listing"]["ads"]
+    ads.append({**ads[0], "id": ads[0]["id"] + 1})
+    routes[ROUTE] = html(fixture["search"])
+    search = ["--json", "search", "--city", "Sibiu", "--posted-since", "9999d", "--limit", "1"]
+    assert cli.main(search) == 0
+    first = envelope(capsys)["data"]
+    assert cli.main([*search, "--cursor", first["next_cursor"]]) == 0  # "9999d" is the same search a minute later
+    assert envelope(capsys)["data"]["items"][0]["id"] != first["items"][0]["id"]
+
+
+def test_an_ad_that_does_not_state_a_filtered_field_is_counted(setup, capsys):
+    routes, _, fixture = setup
+    ad = fixture["search"]["listing"]["listing"]["ads"][0]
+    ad["params"] = [p for p in ad["params"] if p["key"] != "m"]
+    routes[ROUTE] = html(fixture["search"])
+    assert cli.main(["--json", "search", "--city", "Sibiu", "--surface-min", "50"]) == 0
+    env = envelope(capsys)
+    assert env["outcome"] == "empty" and env["data"]["unverified"] == 1
+    assert cli.main(["--json", "search", "--city", "Sibiu", "--surface-min", "50", "--price-max", "1"]) == 0
+    assert envelope(capsys)["data"]["unverified"] == 0  # its price already rules it out
+    capsys.readouterr()
 
 
 def test_currency_is_asked_of_the_site_and_hides_no_ad(setup, capsys):
@@ -486,8 +507,7 @@ def test_invalid_cli_input(setup, capsys, args):
 
 
 def test_relative_date():
-    date = cli.since("7d")
-    assert date.endswith("+00:00")
+    assert cli.since("7d") == "7d" and cli.listings.since_utc("7d").endswith("+00:00")
 
 
 @pytest.mark.parametrize("url", [

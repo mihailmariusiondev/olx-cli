@@ -3,7 +3,6 @@ import argparse
 import csv
 import difflib
 import re
-from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
@@ -98,15 +97,12 @@ def fields(text):
 
 
 def since(text):
-    """YYYY-MM-DD or Nd -> UTC ISO start, compared as a string with each row's created_utc."""
+    """YYYY-MM-DD or Nd, kept as typed: the cursor's fingerprint is made of it, and an instant would change on every run."""
     try:
-        if re.fullmatch(r"\d{1,4}d", text):
-            start = datetime.now(timezone.utc) - timedelta(days=int(text[:-1]))
-        else:
-            start = datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        listings.since_utc(text)
     except ValueError:
         raise argparse.ArgumentTypeError("expected YYYY-MM-DD or a number of days such as 7d") from None
-    return start.isoformat()
+    return text
 
 
 def parser():

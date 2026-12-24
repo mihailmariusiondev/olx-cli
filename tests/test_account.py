@@ -470,6 +470,26 @@ def test_a_dead_refresh_chain_takes_the_user_chromes_token_once(curl, monkeypatc
     assert code == 3 and "Open olx.ro once in the user's Chrome" in env["error"]["next_step"]  # CR1 was used already
 
 
+def test_a_chrome_token_whose_renewal_gets_no_answer_is_not_sent_again(curl, monkeypatch, tmp_path, capsys):
+    seen, routes, _ = curl
+    monkeypatch.setenv("OLX_CHROME_PROFILE", str(chrome_profile(tmp_path, [entry("EXPIRED", "CR1", -50)])))
+    settings = client.Settings.load()
+    client.json_write(account.auth_file(settings), {"access_token": "OLD", "expires_at": 1})
+    clock = client.Client(settings, False, "counters", 0).clock
+    client.json_write(clock, {"cooldown_until": time.time() + 60, "exit_code": 5})
+    assert run_cli(capsys, "counters")[0] == 5 and seen == []
+    client.json_write(clock, {})
+    routes[("POST", account.AUTH)] = (0, None)
+    assert run_cli(capsys, "counters")[0] == 4  # sent in spite of the cool-down before: that run had not used it
+    assert run_cli(capsys, "counters")[0] == 3 and len(seen) == 1  # a replay would close the Chrome session too
+
+
+def test_no_curl_means_nothing_was_sent(curl, monkeypatch, capsys):
+    monkeypatch.setattr(account.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("curl")))
+    code, env = run_cli(capsys, "ad-action", "900", "finish", "--confirm")
+    assert code == 1 and env["error"]["write_happened"] is False and "curl" in env["error"]["message"]
+
+
 def test_a_removed_or_missing_log_entry_is_no_session(tmp_path):
     assert account.chrome_entry(tmp_path / "none") is None
     profile = chrome_profile(tmp_path, [])

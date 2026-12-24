@@ -104,7 +104,12 @@ def from_chrome(client, saved):
     if entry["expires_at"] > time.time() + 60:
         return {**out, "access_token": entry["access_token"], "expires_at": entry["expires_at"], "saved_utc": utc(),
                 **({"refresh_token": entry["refresh_token"]} if entry["refresh_token"] else {})}
-    return exchange(client, entry["refresh_token"], out) if entry["refresh_token"] else None
+    if not entry["refresh_token"]:
+        return None
+    with client.gate():  # a running cool-down raises here: nothing leaves and the token stays unused
+        pass
+    json_write(auth_file(client.settings), {**saved, **out})  # before it leaves: with no answer the next run would replay it
+    return exchange(client, entry["refresh_token"], out)
 
 
 def exchange(client, refresh_token, keep):
@@ -152,9 +157,12 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None, wr
     config += 'write-out = "\\n%{http_code}"\n'
     with client.gate() as state:
         client.pause(state, max(client.interval, 2))
-        client.wrote = write or client.wrote
+        before, client.wrote = client.wrote, write or client.wrote
         try:
             done = subprocess.run(["curl", "-K", "-"], input=config.encode(), capture_output=True, timeout=90)
+        except FileNotFoundError:
+            client.wrote = before  # nothing left
+            raise Failure(1, "local_error", "curl is not installed.", "Install curl and run the command again.") from None
         except (OSError, subprocess.TimeoutExpired):
             raise Failure(4, "network", "OLX request failed.", "Check connectivity and that curl is installed.", True) from None
         finally:

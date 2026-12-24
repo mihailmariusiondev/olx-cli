@@ -36,6 +36,7 @@ category, available as `--property land`.
 
 Search uses OLX's requested sort order, which can still show promoted rows
 first. `--posted-since` applies a local filter on the first-published date.
+`unverified` counts ads left out because they do not state a filtered price, surface or room count.
 `--cursor` takes `data.next_cursor` with the original filters. `--all`
 deduplicates across pages in one run. Check `data.site_capped` and
 `data.metrics.site_visible_count` before treating an export as exhaustive.

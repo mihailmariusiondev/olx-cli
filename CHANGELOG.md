@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A renewal with the Chrome tab's refresh token that gets no answer is never sent again: a second use would close the Chrome session too.
+- A `--posted-since 7d` search resumes from its cursor (every run took it for another search). `unverified` counts ads left out because they do not state a filtered field.
+- A missing `curl` is a local error, exit 1: nothing was sent (a confirmed write exited 6).
 - A confirmed write OLX answers with 403 or 429 exits 6 (`write_happened: "unknown"`), no longer 5 with `false`: it may have been applied. The cooldown still starts, and one that was already running stays exit 5 (nothing was sent). Every exit 6 has `outcome: "unconfirmed"`, `error.code: "upstream"` and a `next_step` that names the command to read back.
 - Once a confirmed write left, whatever stops the command is exit 6: a full disk, a bug, Ctrl+C, SIGTERM, an HTTP 200 that carries an error. The interrupts print the JSON envelope too (exit 1 when nothing was written). A 429 with a JSON body starts the cooldown like any other.
 - Every `items` list has `truncated` and `next_cursor`, now also `chats` and `my-ads` (which take `--cursor`). Fix lists that said nothing was cut: `seller --limit`, `invoices`, a full `notifications` answer and a search OLX capped. A cursor that would skip rows or repeat the same page is null.
