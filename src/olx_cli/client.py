@@ -2,6 +2,7 @@
 import email.utils
 import fcntl
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -13,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -207,7 +208,7 @@ class Client:
                     status, headers = response.status, response.headers
                     raw = response.read(4096 if status >= 400 else MAX_BODY + 1)
                 body = raw.decode("utf-8", errors="replace")
-            except (OSError, URLError) as error:
+            except (OSError, http.client.HTTPException) as error:  # a body cut half-way is an HTTPException
                 raise Failure(4, "network", f"OLX request failed ({type(error).__name__}).",
                               "Check connectivity before trying again.", True) from None
             finally:

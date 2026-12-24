@@ -101,16 +101,16 @@ nothing unless you pass `--confirm`; `--dry-run` forces the preview. `edit-ad` r
 the edit form first (three read requests) so the preview is the complete request the
 site's own form sends. The responses of the write requests, `mark-read`, `ad-action`
 and the photo upload (`--photo-1`) were never observed live, so a first real send
-should be watched. If a write fails after it may have left (timeout, 5xx, unreadable or
+should be watched. If a write fails after it may have left (timeout, 5xx, 403, 429, unreadable or
 redirect reply, or an `ad-action` answer without a result), the command exits 6 with
-`write_happened: "unknown"`: read the ad or conversation back before sending again.
+`write_happened: "unknown"`: run the read `next_step` names before sending again, after the cooldown if one started.
 OLX refuses an `ad-action` with HTTP 200 too; that is `rejected`, exit 4.
 
 The requests go through `curl` over HTTP/2, which must be installed.
 The token reaches curl
 on stdin, never on the command line. These commands act as the signed-in
 user, one request at a time with the shared pacing and cooldown (HTTP 403 or
-429 starts a six-hour or one-hour cooldown, exit 5). They do not read
+429 starts a six-hour or one-hour cooldown, exit 5, or 6 when it answered a write). They do not read
 robots.txt, which only governs anonymous page reads.
 
 ## Configuration
@@ -132,7 +132,8 @@ redirects. On exit 5, use offline doctor to check policy and cooldown.
 rows. CSV serializes nested values as JSON. Import untrusted listing text
 as text in spreadsheets. Search, detail and snapshot write export metrics to
 stderr. Rows carry a source URL and retrieval time. `--fields id,price` keeps only those keys of each row
-(list commands); `search` is bounded by `--limit` (default 40) and reports `next_cursor` and `truncated`.
+(list commands); `search` is bounded by `--limit` (default 40). Every `items` list
+comes with `truncated` and `next_cursor` (null when it cannot be resumed), except `chat`: it prints the messages OLX returns, and whether OLX cuts a long conversation was never observed.
 
 A usage error is an envelope too (exit 2): `error.message` names the bad flag or command as typed and
 `error.next_step` is the corrected command when one is close (`olx search --cit X` suggests `--city`). The same

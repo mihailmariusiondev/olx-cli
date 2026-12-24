@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A confirmed write OLX answers with 403 or 429 exits 6 (`write_happened: "unknown"`), no longer 5 with `false`: it may have been applied. The cooldown still starts, and one that was already running stays exit 5 (nothing was sent). Every exit 6 has `outcome: "unconfirmed"`, `error.code: "upstream"` and a `next_step` that names the command to read back.
+- Every `items` list has `truncated` and `next_cursor`, now also `chats` and `my-ads` (which take `--cursor`). Fix lists that said nothing was cut: `seller --limit`, `invoices`, a full `notifications` answer and a search OLX capped. A cursor that would skip rows or repeat the same page is null.
+- A public page cut half-way is a `network` failure (exit 4, retryable), no longer a traceback.
+- `cli-session` pin moved: a usage error suggests a word only when it is one slip away.
+
 - Fix false empty answers in `search` and `snapshot`: `--currency` is now sent to OLX, which converts every price (`--currency RON` used to filter out everything, since the list shows EUR). A town or county OLX does not have exits 2 instead of answering `empty`. A `--city` without `--county` names the county that was read, and exits 2 when that town has no ads, since OLX may have picked a namesake.
 
 - HTTP 408 on a write is unconfirmed (exit 6), not a refusal.

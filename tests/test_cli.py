@@ -2,6 +2,7 @@ import copy
 import io
 import json
 import socket
+from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 
@@ -44,6 +45,10 @@ def setup(tmp_path, monkeypatch):
                 raise reply
             if isinstance(reply, int):
                 raise HTTPError(request.full_url, reply, "", {"Retry-After": "90"}, io.BytesIO())
+            if isinstance(reply, IncompleteRead):
+                response = Response()
+                response.read = lambda size: (_ for _ in ()).throw(reply)
+                return response
             if isinstance(reply, tuple):
                 response = Response(reply[0])
                 response.headers = reply[1]
@@ -182,6 +187,14 @@ def test_pagination_cursor_duplicates_and_export(setup, capsys):
     assert any("externalUrl" in warning for warning in summary["warnings"])
     assert cli.main(["search", "--city", "Sibiu", "--all", "--format", "csv"]) == 0
     assert capsys.readouterr().out.startswith("id,url,title,")
+
+
+def test_a_body_cut_half_way_is_a_retryable_network_failure(setup, capsys):
+    routes, _, _ = setup
+    routes[ROUTE] = IncompleteRead(b"half")
+    assert cli.main(["--json", "search", "--city", "Sibiu"]) == 4
+    error = envelope(capsys)["error"]
+    assert (error["code"], error["retryable"]) == ("network", True)
 
 
 @pytest.mark.parametrize("blocked", [403, 429, (b"<title>Just a moment</title>", {})])
@@ -678,6 +691,11 @@ def test_seller_page_reads_card_and_ads(setup, capsys):
     assert data["seller"] == {"id": 5, "name": "Agent", "created": None, "is_business": True, "last_seen": None,
                               "user_ads_url": "https://www.olx.ro/oferte/user/AbC12/", "type": None}
     assert (data["total"], data["pages"], data["next_cursor"], data["truncated"]) == (25, 3, 2, True) and data["items"][0]["id"] == ads[0]["id"]
+    state["userListing"]["userListing"]["ads"] = [ads[0], dict(ads[0], id=102)]
+    routes[client.ORIGIN + "/oferte/user/Two22/"] = html(state)
+    assert cli.main(["--json", "seller", "Two22", "--limit", "1"]) == 0
+    cut = envelope(capsys)["data"]
+    assert (len(cut["items"]), cut["truncated"], cut["next_cursor"]) == (1, True, None)  # page 2 would skip the row cut here
     assert cli.main(["--json", "seller", "AbC12", "--cursor", "2"]) == 0 and calls[-1].endswith("/oferte/user/AbC12/?page=2")
     capsys.readouterr()
     routes[client.ORIGIN + "/oferte/user/Bad99/"] = html({"userListing": {}})

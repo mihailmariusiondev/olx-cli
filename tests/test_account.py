@@ -217,12 +217,51 @@ def test_failed_write_after_sending_is_flagged(curl, capsys):
         assert "may have been applied" in env["error"]["next_step"]
     routes[url] = timeout
     code, env = run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")
-    assert (code, env["error"]["code"], env["error"]["write_happened"]) == (6, "network", "unknown")
+    assert (code, env["error"]["code"], env["error"]["write_happened"]) == (6, "upstream", "unknown")
     routes[url] = (400, {"error": "bad"})  # refused outright: nothing was applied
     code, env = run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")
     assert (env["error"]["code"], env["error"]["write_happened"]) == ("rejected", False)
-    routes[url] = (403, None)
-    assert run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")[1]["error"]["write_happened"] is False
+
+
+@pytest.mark.parametrize("answer", [(403, None), (429, None), (403, {"error": "forbidden"})])
+def test_a_write_olx_blocks_is_unconfirmed(curl, capsys, answer):
+    """A 403 has come back for a change that was applied."""
+    seen, routes, _ = curl
+    edit_routes(routes)
+    routes[("POST", f"{account.CHAT}/api/conversations/{CONV}/messages")] = routes[("PUT", f"{account.POSTING}/api/v2/offers/900")] = answer
+    for argv, look in ((("reply", CONV, "--text", "hi"), f"olx chat {CONV}"), (("edit-ad", "900", "--price", "1"), "olx my-ad 900")):
+        client.json_write(client.Settings.load().state / "http.json", {})  # no cooldown yet
+        code, env = run_cli(capsys, *argv, "--confirm")
+        error = env["error"]
+        assert (code, env["outcome"], error["code"], error["write_happened"], error["retryable"]) == (6, "unconfirmed", "upstream", "unknown", False)
+        assert look in error["next_step"]
+    assert [s["method"] for s in seen].count("PUT") == 1
+
+
+def test_a_cooldown_that_was_already_running_sent_nothing(curl, capsys):
+    seen, _, _ = curl
+    client.json_write(client.Settings.load().state / "http.json", {"last": 0, "cooldown_until": time.time() + 600, "exit_code": 5})
+    code, env = run_cli(capsys, "reply", CONV, "--text", "hi", "--confirm")
+    assert (code, env["error"]["code"], env["error"]["write_happened"], seen) == (5, "cooldown", False, [])
+
+
+def test_every_list_says_whether_it_was_cut(curl, capsys):
+    seen, routes, _ = curl
+    cut = lambda *argv: tuple(run_cli(capsys, *argv)[1]["data"][key] for key in ("truncated", "next_cursor"))
+    routes[("GET", account.CHAT + "/api/conversations")] = (200, {"data": [CONVERSATION], "metadata": {"total_elements": 3}})
+    assert cut("chats") == (True, 1) and cut("chats", "--cursor", "2") == (False, None) and "offset=2" in seen[-1]["url"]
+    routes[("GET", account.CHAT + "/api/conversations")] = (200, {"data": [], "metadata": {"total_elements": 3}})
+    assert cut("chats") == (True, None)  # an empty page never sends the caller round in circles
+    routes[("POST", account.GRAPHQL)] = (200, {"data": {"myAds": {"ads": {"totalCount": 2, "items": [AD]}}}})
+    assert cut("my-ads", "--limit", "1") == (True, 1) and cut("my-ads", "--cursor", "1") == (False, None)
+    routes[("GET", f"{O}/api/v1/users/me/")] = (200, {"data": ME_ROW})
+    routes[("GET", f"{O}/api/v1/invoicing/invoiceslist/")] = (200, {"data": {"invoices": [{"id": 1}, {"id": 2}], "total_items": 5}})
+    assert cut("invoices") == (True, None)
+    routes[("GET", f"{account.HUB}/notifications")] = (200, [{"id": "n1"}])
+    routes[("GET", f"{account.HUB}/notifications/newNotificationCount")] = (200, 3)
+    assert cut("notifications", "--limit", "1") == (True, None) and cut("notifications", "--limit", "2") == (False, None)
+    routes[("GET", f"{O}/api/v1/users/me/paid-products/")] = (200, {"data": []})
+    assert cut("packages") == (False, None)
 
 
 def test_redirect_on_put_is_not_success(curl, capsys):
@@ -230,7 +269,7 @@ def test_redirect_on_put_is_not_success(curl, capsys):
     edit_routes(routes)
     routes[("PUT", f"{account.POSTING}/api/v2/offers/900")] = (302, None)
     code, env = run_cli(capsys, "edit-ad", "900", "--price", "1", "--confirm")
-    assert (code, env["error"]["code"], env["error"]["write_happened"]) == (6, "unexpected_status", "unknown")
+    assert (code, env["error"]["code"], env["error"]["write_happened"]) == (6, "upstream", "unknown")
 
 
 def test_photo_one_on_an_ad_without_photos(curl, tmp_path, capsys):

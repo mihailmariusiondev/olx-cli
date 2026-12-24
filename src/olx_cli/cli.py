@@ -3,7 +3,6 @@ import argparse
 import csv
 import difflib
 import re
-import shlex
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -12,6 +11,7 @@ import sqlite3
 import sys
 from importlib.metadata import version
 
+from cli_session.cli import hint
 from protego import Protego
 
 from . import account, history, listings, selftest
@@ -32,29 +32,6 @@ FORMAT_HELP = "export rows directly as CSV or JSON Lines; omit --json when expor
 
 
 ARGV = []  # the arguments being parsed: a usage error's hint quotes them with the typo fixed
-
-
-def hint(parser, argv, message):
-    """next_step of an argparse error: the full corrected command when a valid word is close to the bad one, else the --help to run.
-    Same function as cli_session.cli.hint (copied, not imported: it stays one stdlib function). shortcut: reads argparse's private _actions."""
-    sub, path = parser, [parser.prog]
-    for tok in argv:
-        for a in sub._actions:
-            if isinstance(a, argparse._SubParsersAction) and tok in a.choices:
-                sub = a.choices[tok]
-                path.append(tok)
-                break
-    bad = re.match(r"unrecognized arguments: (\S+)", message) or re.search(r"invalid choice: '([^']*)'", message)
-    if bad:
-        word = bad[1].split("=")[0]
-        if word.startswith("-"):
-            pool = [s for a in sub._actions for s in a.option_strings]
-        else:
-            pool = re.sub(r"['\"]", "", (re.search(r"choose from (.*)\)", message) or [None, ""])[1]).split(", ")
-        close = difflib.get_close_matches(word, pool, 1, 0.6)
-        if close:
-            return "Did you mean `%s`?" % shlex.join([parser.prog] + [close[0] + t[len(word):] if t.split("=")[0] == word else t for t in argv])
-    return f"Run `{' '.join(path)} --help`."
 
 
 class Parser(argparse.ArgumentParser):
@@ -232,7 +209,7 @@ def parser():
             cmd.add_argument("--unread", action="store_true", help="only conversations with unread messages")
             cmd.add_argument("--archived", action="store_true", help="the archive instead of the inbox")
             cmd.add_argument("--buying", action="store_true", help="conversations on other sellers' ads instead of your own")
-            cmd.add_argument("--offset", type=nonnegative_int, default=0)
+            cmd.add_argument("--offset", "--cursor", type=nonnegative_int, default=0)
         if name in ("chat", "reply", "mark-read"):
             cmd.add_argument("conversation", help="conversation UUID from chats")
         if name == "ad-action":
@@ -243,7 +220,7 @@ def parser():
         if name == "my-ads":
             cmd.add_argument("--status", choices=account.STATUSES, default="active")
             cmd.add_argument("--limit", "--amount", "--count", "--max", type=positive, default=50)
-            cmd.add_argument("--offset", type=nonnegative_int, default=0)
+            cmd.add_argument("--offset", "--cursor", type=nonnegative_int, default=0)
         if name in LISTS:
             cmd.add_argument("--fields", type=fields, metavar="A,B", help="keep only these keys of each row (for example id,title,price)")
         if name in ("my-ad", "stats", "edit-ad"):
@@ -358,14 +335,14 @@ def account_command(args, client):
         plan = account.settings_plan(client, dict(args.set))
         if not args.confirm or args.dry_run:
             return account.preview(plan)
-        return "sent", account.send_one(client, plan, "settings change", cmd)
+        return "sent", account.send_one(client, plan, "settings change", cmd, "`olx notification-settings`")
     elif cmd in LISTINGS:
         data = account.listing(client, cmd, args)
     elif cmd in ("mark-read", "ad-action"):
         plan = account.mark_read_plan(args.conversation) if cmd == "mark-read" else account.action_plan(args.ad_id, args.action)
         if not args.confirm or args.dry_run:
             return account.preview(plan)
-        return "sent", account.send_one(client, plan, "read mark", cmd) if cmd == "mark-read" else account.send_action(client, plan, args.ad_id, args.action)
+        return "sent", account.send_one(client, plan, "read mark", cmd, f"`olx chat {args.conversation}`") if cmd == "mark-read" else account.send_action(client, plan, args.ad_id, args.action)
     elif cmd == "reply":
         if not args.text.strip() or len(args.text) > 5000:
             raise usage("The message must have 1 to 5000 characters.")
@@ -419,12 +396,13 @@ def execute(args, client, progress):
                 client.warnings.append(f"The snapshot needs more than {budget} requests, so it was not saved. Narrow the filters.")
             else:
                 data.update(history.save(path, query, data["items"]))
-        data["truncated"] = bool(data["next_cursor"])
+        data["truncated"] = bool(data["next_cursor"] or data["site_capped"])
         return "ok" if data["items"] else "empty", data
     if args.command == "seller":
         data = listings.seller(client, args.user, args.page)
         if data:
-            data["items"] = data["items"][:args.limit]
+            if len(data["items"]) > args.limit:  # the next page would skip the rows cut here
+                data.update(items=data["items"][:args.limit], truncated=True, next_cursor=None)
         return ("ok" if data and data["items"] else "empty" if data else "not_found"), data
     if args.command == "detail":
         row, build = listings.detail(client, args.url)
@@ -493,6 +471,8 @@ def main(argv=None):
                         or (args.command == "drift" and args.live),
                         args.command, nonnegative(os.environ.get("OLX_MIN_INTERVAL", "0")))
         outcome, data = execute(args, client, progress)
+        if isinstance(data, dict) and "items" in data and args.command != "chat":  # CONTRACT rule 8; how a long conversation is cut was never observed
+            data = {"truncated": False, "next_cursor": None, **data}
         if getattr(args, "fields", None) and isinstance(data, dict) and "items" in data:
             data["items"] = project(data["items"], args.fields)
     except argparse.ArgumentTypeError as exc:
@@ -507,7 +487,7 @@ def main(argv=None):
     if client:
         progress.update(requests=client.requests, cache_hits=client.cache_hits)
     if error:
-        result = {"schema_version": 2, "ok": False, "outcome": "usage" if error.code == "usage" else "error", "exit_code": error.exit_code,
+        result = {"schema_version": 2, "ok": False, "outcome": "usage" if error.code == "usage" else "unconfirmed" if error.exit_code == 6 else "error", "exit_code": error.exit_code,
                   "data": {"metrics": progress} if client else None, "error": {
                       "code": error.code, "message": str(error), "retryable": error.retryable,
                       "write_happened": error.write_happened, "next_step": error.next_step}}

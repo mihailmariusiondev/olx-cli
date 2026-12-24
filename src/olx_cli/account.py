@@ -176,25 +176,25 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None):
 def check(status, body, what):
     if not 200 <= status < 300:
         detail = json.dumps(body, ensure_ascii=False)[:300] if body else ""
-        raise upstream("rejected" if status >= 400 and status != 408 else "unexpected_status", f"OLX refused {what} (HTTP {status}) {detail}".strip())
+        raise upstream("rejected" if status >= 400 and status not in (403, 408) else "unexpected_status", f"OLX refused {what} (HTTP {status}) {detail}".strip())
     return body
 
 
 def unconfirmed(exc, what, look):
     """The request may have left and nothing proves what it did: exit 6, never retried."""
-    exc.exit_code, exc.write_happened, exc.retryable = 6, "unknown", False
-    exc.next_step = f"Not confirmed: the {what} may have been applied. Check {look} before repeating it."
+    exc.exit_code, exc.code, exc.write_happened, exc.retryable = 6, "upstream", "unknown", False
+    exc.next_step = f"Not confirmed: the {what} may have been applied. Check {look} (after the cooldown, if one started) before repeating it."
     return exc
 
 
-def write(client, method, url, headers, body, what, look="the ad or conversation"):
+def write(client, method, url, headers, body, what, look):
     """The one call that changes the account; returns (status, reply). If it fails after the request may have left, flag it so nobody retries blindly."""
     token(client)  # renewed here: a renewal that fails sent no write
     try:
         status, reply = call(client, method, url, headers, body)
         check(status, reply, what)
     except Failure as exc:
-        if exc.code in ("network", "upstream", "shape_changed", "unexpected_status"):
+        if exc.code in ("network", "upstream", "shape_changed", "unexpected_status", "blocked"):  # not "cooldown": nothing was sent
             raise unconfirmed(exc, what, look)
         raise
     return status, reply
@@ -230,7 +230,7 @@ def chats(client, unread, archived, buying, offset):
     query = f"archived={int(archived)}&my_ads={int(not buying)}&offset={offset}" + ("&unread=1" if unread else "")
     status, body = call(client, "GET", f"{CHAT}/api/conversations?{query}", chat_headers("2"))
     rows = [conversation_row(c) for c in check(status, body, "the inbox")["data"]]
-    return {"items": rows, "total": body["metadata"]["total_elements"]}
+    return page(rows, offset, len(rows), body["metadata"]["total_elements"])
 
 
 def chat(client, conversation):
@@ -259,7 +259,7 @@ def ads(client, status, limit, offset):
     data = graphql(client, "Ads", ADS_QUERY % AD_FIELDS, {
         "limit": limit, "offset": offset, "filters": {"query": "", "status": status.upper()},
         "sorting": {"field": "createdAt", "direction": "desc"}})["ads"]
-    return {"items": [ad_row(a) for a in data["items"]], "total": data["totalCount"]}
+    return page([ad_row(a) for a in data["items"]], offset, limit, data["totalCount"])
 
 
 STATS_QUERY = "query AdStats($adId:String!){myAds{statsHistory(adId:$adId){period{from to} statistics{date page_views messages}}}}"
@@ -368,7 +368,7 @@ def run_plan(client, plan, photo):
     if filename:
         image = put["body"]["images"][0]
         image["filename"], image["url"] = filename, image_entry(filename, 0, 0)["url"]
-    status, _ = write(client, "PUT", put["url"], put["headers"], put["body"], "edit")
+    status, _ = write(client, "PUT", put["url"], put["headers"], put["body"], "edit", f"`olx my-ad {put['url'].rsplit('/', 1)[1]}`")
     sent.append({"step": "edit", "status": status})
     return {"sent": sent}
 
@@ -379,7 +379,7 @@ def preview(plan):
 
 def send_reply(client, plan):
     step = plan[0]
-    status, _ = write(client, step["method"], step["url"], step["headers"], step["body"], "message")
+    status, _ = write(client, step["method"], step["url"], step["headers"], step["body"], "message", f"`olx chat {step['url'].split('/')[-2]}`")
     return {"sent": [{"step": "reply", "status": status, "message_id": step["body"]["message"]["message_id"]}]}
 
 
@@ -426,10 +426,10 @@ def send_action(client, plan, ad_id, action):
     raise unconfirmed(upstream("upstream", f"OLX did not say whether {action} was applied: {answer}"), action, look)
 
 
-def send_one(client, plan, what, step):
+def send_one(client, plan, what, step, look):
     """Send a one-request plan through the write path."""
     request = plan[0]
-    status, _ = write(client, request["method"], request["url"], request["headers"], request["body"], what)
+    status, _ = write(client, request["method"], request["url"], request["headers"], request["body"], what, look)
     return {"sent": [{"step": step, "status": status}]}
 
 
@@ -474,7 +474,7 @@ def page(rows, offset, limit, total):
     """A bounded list: `limit` rows from `offset`, with the cursor for the rest."""
     rows = rows[:limit]
     more = offset + len(rows) < total
-    return {"items": rows, "total": total, "offset": offset, "truncated": more, "next_cursor": offset + len(rows) if more else None}
+    return {"items": rows, "total": total, "offset": offset, "truncated": more, "next_cursor": offset + len(rows) if more and rows else None}
 
 
 def plain(client, name):
@@ -498,8 +498,8 @@ def listing(client, name, args):
         return page(body["data"], offset, limit, body["metadata"]["total_elements"])
     if name == "invoices":
         body = get(client, f"{ORIGIN}/api/v1/invoicing/invoiceslist/?user={me(client)['id']}&page=1", REST, "the invoices")
-        rows = body["data"]["invoices"]  # shortcut: page 1 only, the site pages its list by an unseen size; --offset does not apply
-        return {**page(rows, 0, limit, len(rows)), "total": body["data"]["total_items"]}
+        # shortcut: page 1 only, the site pages its list by an unseen size; --offset does not apply, so there is no cursor
+        return {**page(body["data"]["invoices"], 0, limit, body["data"]["total_items"]), "next_cursor": None}
     if name == "orders":
         body = get(client, f"{RPS}/order-overview/v1/{args.side}?offset={offset}&limit={limit}", PS, "the orders")["data"]
         return page(body["entries"], offset, limit, body["total"])
@@ -514,7 +514,7 @@ def listing(client, name, args):
     if name == "notifications":
         rows = get(client, f"{HUB}/notifications?q={limit}", {"Origin": ORIGIN, "X-Site-Code": "olxro"}, "the notifications")
         count = get(client, f"{HUB}/notifications/newNotificationCount", {"Origin": ORIGIN, "X-Site-Code": "olxro"}, "the notification count")
-        return {**page(rows, 0, limit, len(rows)), "new": count}
+        return {**page(rows, 0, limit, len(rows)), "truncated": len(rows) >= limit, "next_cursor": None, "new": count}  # q=limit has no offset: a full answer may be cut
     # ratings
     tail = RATING_TABS[args.tab]
     query = "" if args.tab == "counters" else f"?offset={offset}&limit={limit}" + ("&filterByDeleted=" if args.tab == "given" else "")
