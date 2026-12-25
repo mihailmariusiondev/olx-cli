@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `invoices` and `notifications` refuse `--offset` and `--cursor` (exit 2, use `--limit`): they ignored it and answered the first rows again.
+- `search --details` keeps the price and currency of the search page when the detail page shows the ad's own currency: `--currency RON` gave EUR rows, and prices outside `--price-min`/`--price-max`.
+- `--format csv|jsonl seller SLUG` of an unknown seller prints no rows and exits 0, no longer a traceback.
+- A block that says `Retry-After: 0` (or a date already past) still starts a cool-down of one minute at least (it was one second).
 - A renewal with the Chrome tab's refresh token that gets no answer is never sent again: a second use would close the Chrome session too.
 - A `--posted-since 7d` search resumes from its cursor (every run took it for another search). `unverified` counts ads left out because they do not state a filtered field.
 - A missing `curl` is a local error, exit 1: nothing was sent (a confirmed write exited 6).

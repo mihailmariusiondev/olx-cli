@@ -291,6 +291,10 @@ def test_every_list_says_whether_it_was_cut(curl, capsys):
     assert cut("notifications", "--limit", "1") == (True, None) and cut("notifications", "--limit", "2") == (False, None)
     routes[("GET", f"{O}/api/v1/users/me/paid-products/")] = (200, {"data": []})
     assert cut("packages") == (False, None)
+    asked = len(seen)
+    for name, flag in (("invoices", "--offset"), ("notifications", "--cursor")):  # both answered the first rows again
+        code, env = run_cli(capsys, name, flag, "2")
+        assert code == 2 and "--limit" in env["error"]["message"] and len(seen) == asked
 
 
 def test_redirect_on_put_is_not_success(curl, capsys):

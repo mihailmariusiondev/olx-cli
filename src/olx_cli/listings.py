@@ -19,7 +19,7 @@ CATEGORIES = {
     ("sale", "land"): "terenuri",
 }
 SORTS = {"price-asc": "filter_float_price:asc", "price-desc": "filter_float_price:desc", "newest": "created_at:desc"}  # OLX search[order]
-STATE = re.compile(r'\b__PRERENDERED_STATE__\s*=\s*("(?:[^"\\]|\\.)*")')
+STATE = re.compile(r'\b__PRERENDERED_STATE__\s*=\s*("(?:[^"\\]++|\\.)*+")')
 VERSION = re.compile(r'<meta\s+name="version"\s+content="([^"]+)"')
 
 
@@ -398,6 +398,8 @@ def search(client, query, limit, cursor, with_details, progress, sort=None, post
                     elif item["id"] != row["id"]:
                         raise upstream("listing_mismatch", "A detail page returned a different OLX listing ID.")
                     else:
+                        if row["price"] is not None and item["currency"] != row["currency"]:  # the detail page shows the ad's own currency; the filters read the list's
+                            item.update({key: row[key] for key in ("price", "currency", "price_label", "price_source", "price_per_m2", "price_per_m2_basis")})
                         row = item
                         progress["details"] += 1
             rows.append(row)

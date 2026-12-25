@@ -502,6 +502,8 @@ def plain(client, name):
 def listing(client, name, args):
     """The paged account lists; returns the page() shape."""
     offset, limit = args.offset, args.limit
+    if offset and name in ("invoices", "notifications"):
+        raise usage(f"{name} cannot skip rows (--offset, --cursor): raise --limit instead.")
     if name == "saved-searches":
         body = get(client, f"{ORIGIN}/api/v1/users/me/observed-searches/?offset={offset}", REST, "the saved searches")
         return page(body["data"], offset, limit, body["metadata"]["total_elements"])
@@ -510,7 +512,7 @@ def listing(client, name, args):
         return page(body["data"], offset, limit, body["metadata"]["total_elements"])
     if name == "invoices":
         body = get(client, f"{ORIGIN}/api/v1/invoicing/invoiceslist/?user={me(client)['id']}&page=1", REST, "the invoices")
-        # shortcut: page 1 only, the site pages its list by an unseen size; --offset does not apply, so there is no cursor
+        # shortcut: page 1 only, the site pages its list by an unseen size, so there is no cursor
         return {**page(body["data"]["invoices"], 0, limit, body["data"]["total_items"]), "next_cursor": None}
     if name == "orders":
         body = get(client, f"{RPS}/order-overview/v1/{args.side}?offset={offset}&limit={limit}", PS, "the orders")["data"]

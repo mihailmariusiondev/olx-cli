@@ -223,7 +223,7 @@ class Client:
             if status in (403, 429) or challenge or status >= 500:
                 code = 5 if status in (403, 429) or challenge else 4
                 default = 3600 if status == 429 else (21600 if code == 5 else 60)
-                wait = retry_after(headers.get("Retry-After"), default)
+                wait = max(60 if code == 5 else 1, retry_after(headers.get("Retry-After"), default))
                 self.stamp(state, cooldown_until=time.time() + wait, exit_code=code)
                 raise Failure(code, "blocked" if code == 5 else "upstream",
                               f"OLX returned HTTP {status}" + (" with a challenge." if challenge else "."),

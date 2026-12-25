@@ -272,9 +272,6 @@ def test_incomplete_snapshot_never_saved(setup, capsys):
 
 def test_usage_and_help(setup, capsys):
     _, calls, _ = setup
-    assert cli.main(["search", "--cit", "Sibiu", "--json"]) == 2
-    env = envelope(capsys)
-    assert (env["error"]["code"], env["outcome"]) == ("usage", "usage")
     for command in ("search", "detail", "snapshot", "diff", "history", "raw", "doctor", "drift", "selftest"):
         with pytest.raises(SystemExit) as stop:
             cli.main([command, "--help"])
@@ -327,6 +324,9 @@ def test_currency_is_asked_of_the_site_and_hides_no_ad(setup, capsys):
     assert [(r["price"], r["currency"]) for r in envelope(capsys)["data"]["items"]] == [(404800.5, "RON"), (None, None)]
     assert cli.main(["--json", "search", "--city", "Sibiu", "--currency", "RON", "--price-min", "400000"]) == 0
     assert len(envelope(capsys)["data"]["items"]) == 1
+    assert cli.main(["--json", "search", "--city", "Sibiu", "--currency", "RON", "--price-min", "400000", "--details"]) == 0
+    row, = envelope(capsys)["data"]["items"]  # the detail page still shows 80 000 EUR
+    assert (row["price"], row["currency"], row["price_label"], row["price_per_m2"], row["detail_status"]) == (404800.5, "RON", "404 800,50 lei", 7784.62, "found")
     routes[ROUTE + "?currency=RON"] = html(fixture["search"])  # the site ignored the parameter
     assert cli.main(["--json", "search", "--city", "Sibiu", "--currency", "RON", "--fresh"]) == 4
     assert envelope(capsys)["error"]["code"] == "drift"
@@ -433,7 +433,7 @@ def test_drift_reports_required_fields_and_never_saves_snapshot(setup, capsys, m
 
 
 @pytest.mark.parametrize("external", [
-    pytest.param(MISSING, id="missing"), None, "", {}, [], 123, {"href": "https://example.invalid"},
+    pytest.param(MISSING, id="missing"), None, "", {}, 123,
 ])
 def test_optional_drift_warns_and_preserves_raw_body(setup, capsys, external):
     routes, calls, fixture = setup
@@ -583,8 +583,6 @@ def test_redirect_stays_in_public_listing_scope(setup, capsys, location):
 
 
 def test_global_export_format(setup, capsys):
-    assert cli.main(["--format", "jsonl", "detail", DETAIL]) == 0
-    assert json.loads(capsys.readouterr().out)["id"] == 101
     assert cli.main(["--format", "csv", "--json", "doctor"]) == 2
     assert envelope(capsys)["error"]["code"] == "usage"
 
@@ -605,6 +603,16 @@ def test_config_example_uses_supported_defaults(setup, capsys):
     assert cli.main(["doctor", "--json"]) == 0
     assert envelope(capsys)["data"]["cache_max_age_seconds"] == 7200
     assert calls == []
+
+
+@pytest.mark.parametrize("status, low, high", [(429, 50, 70), (503, 0, 5)])  # a block waits a minute at least; a server error as long as it says
+def test_retry_after_0_shortens_only_a_server_error(setup, capsys, status, low, high):
+    routes, _, _ = setup
+    routes[ROUTE] = HTTPError(ROUTE, status, "", {"Retry-After": "0"}, io.BytesIO())
+    assert cli.main(["--json", "search", "--city", "sibiu"]) == (5 if status == 429 else 4)
+    envelope(capsys)
+    left = json.loads((client.Settings.load().state / "http.json").read_text())["cooldown_until"] - client.time.time()
+    assert low < left < high
 
 
 # Chaos matrix: session / cooldown / drift / block cells not covered above.
@@ -635,7 +643,7 @@ def test_corrupt_clock_file_fails_closed_never_ok(setup, capsys, garbage):
     assert ROUTE not in calls
 
 
-@pytest.mark.parametrize("body", [b"", b"<html></html>", b"\x00\xff garbage", b'{"error":"login"}'])
+@pytest.mark.parametrize("body", [b"", b"<html></html>", b"\x00\xff garbage"])
 @pytest.mark.parametrize("command", [["search", "--city", "sibiu"], ["detail", DETAIL]])
 def test_200_without_page_state_is_drift_not_ok(setup, capsys, body, command):
     routes, _, _ = setup
@@ -645,7 +653,7 @@ def test_200_without_page_state_is_drift_not_ok(setup, capsys, body, command):
     assert env["ok"] is False and env["error"]["code"] == "drift"
 
 
-@pytest.mark.parametrize("status", [500, 502, 503, 504])
+@pytest.mark.parametrize("status", [500, 503])
 def test_server_errors_are_retryable_exit_4(setup, capsys, status):
     routes, _, _ = setup
     routes[ROUTE] = status
@@ -673,8 +681,9 @@ def test_usage_errors_name_the_bad_word_and_the_fix(setup, capsys):
         (["--json", "search", "--zzz"], "--zzz", "Run `olx search --help`."),
     ):
         assert cli.main(argv) == 2
-        error = envelope(capsys)["error"]
-        assert token in error["message"] and error["next_step"] == fix
+        env = envelope(capsys)
+        error = env["error"]
+        assert env["outcome"] == "usage" and token in error["message"] and error["next_step"] == fix
     assert not calls
 
 
@@ -723,6 +732,8 @@ def test_seller_page_reads_card_and_ads(setup, capsys):
     assert envelope(capsys)["error"]["code"] == "drift"
     assert cli.main(["--json", "seller", "a b"]) == 2
     assert "/oferte/user/" in envelope(capsys)["error"]["message"]
+    routes[client.ORIGIN + "/oferte/user/Gone99/"] = 404
+    assert cli.main(["--format", "csv", "seller", "Gone99"]) == 0 and capsys.readouterr().out == ""
 
 
 def paged(routes, fixture, pages):

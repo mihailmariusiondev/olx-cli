@@ -517,7 +517,7 @@ def main(argv=None):
         return status
     fmt = getattr(args, "format", None)
     if fmt:
-        export(data["items"], fmt, sys.stdout)
+        export(data["items"] if data else [], fmt, sys.stdout)  # an unknown seller has no data
         if args.command in ("search", "snapshot", "detail"):
             summary = {"metrics": progress, "next_cursor": data.get("next_cursor"),
                        "site_capped": data.get("site_capped"), "outcome": outcome}

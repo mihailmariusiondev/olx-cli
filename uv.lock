@@ -112,7 +112,7 @@ wheels = [
 [[package]]
 name = "cli-session"
 version = "0.1.0"
-source = { git = "https://github.com/mihailmariusiondev/cli-session?rev=365f4ac0a2cd0b4c98e7f1dd56e2ba4d01548711#365f4ac0a2cd0b4c98e7f1dd56e2ba4d01548711" }
+source = { git = "https://github.com/mihailmariusiondev/cli-session?rev=d5cc82c902300fa55abe18c05dacdce4bce75d2e#d5cc82c902300fa55abe18c05dacdce4bce75d2e" }
 dependencies = [
     { name = "curl-cffi" },
     { name = "yt-dlp" },
@@ -195,7 +195,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "cli-session", git = "https://github.com/mihailmariusiondev/cli-session?rev=365f4ac0a2cd0b4c98e7f1dd56e2ba4d01548711" },
+    { name = "cli-session", git = "https://github.com/mihailmariusiondev/cli-session?rev=d5cc82c902300fa55abe18c05dacdce4bce75d2e" },
     { name = "protego", specifier = "==0.7.0" },
 ]
 
