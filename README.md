@@ -92,16 +92,16 @@ session is gone. Whenever the 20-minute access token is about to expire, the CLI
 saved refresh token at `auth.olx.ro/oauth/token` over plain HTTP and saves the rotated token
 (`auth-status` shows `renews_itself`). The refresh token is shared with the tab,
 so if the tab or the CLI rotates it first the other copy is replayed and Auth0 revokes the whole family (both sessions end);
-each tab token is used once (its hash is kept). Chrome's compacted tables are Snappy-compressed and not read, so when the
+each tab token is taken once (its hash is kept). Chrome's compacted tables are Snappy-compressed and not read, so when the
 newest write left the log the commands exit 3: open olx.ro once in the user's Chrome. Tokens live in
 `${XDG_DATA_HOME:-~/.local/share}/olx-cli/auth.json` (mode 0600); `--profile NAME`
 or `OLX_PROFILE` keeps a named profile in `auth-NAME.json`.
 
-A saved renewal token is removed from its file just before it is sent, so none is ever sent twice: if the answer is lost
-the session is gone and comes from Chrome again. It is kept when curl never connected. Only `auth-login --profile NAME`
-fills a named profile, from a Chrome session that has not expired: it asks OLX whose session that is, records the
-account id at the first login and refuses any other account later. The unnamed profile follows whichever account Chrome
-is signed in to.
+A saved renewal token stays in its file until OLX answers with the next one, so after an outage or a killed command
+the next command tries it again. A tab token is recorded as used before it is sent or saved: no profile takes it from
+Chrome a second time, even if the answer was lost. Only `auth-login --profile NAME` fills a named profile, from a
+Chrome session that has not expired: it asks OLX whose session that is, records the account id at the first login and
+refuses any other account later. The unnamed profile follows whichever account Chrome is signed in to.
 
 `reply`, `mark-read`, `edit-ad` and `ad-action` print the exact request and send
 nothing unless you pass `--confirm`; `--dry-run` forces the preview. `edit-ad` reads

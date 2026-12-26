@@ -46,8 +46,6 @@ def curl(tmp_path, monkeypatch):
     routes = {}
 
     class Done:
-        returncode = 0
-
         def __init__(self, status, body):
             text = body if isinstance(body, str) else json.dumps(body) if body is not None else ""
             self.stdout = text.encode() + b"\n" + str(status).encode()
@@ -420,33 +418,52 @@ def test_a_named_profile_never_becomes_another_account(curl, monkeypatch, tmp_pa
     assert run_cli(capsys, "counters", "--profile", "shop")[0] == 0 and client.json_read(path)["account"] == 7  # a renewal keeps it
 
 
-@pytest.mark.parametrize("answer", [(0, None), (502, None), (403, {"error": "invalid_grant"}), (429, None), (200, "<html>"), "timeout"])
-def test_a_refresh_token_that_left_is_never_sent_again(curl, capsys, answer):
+COUNTERS = (200, {"data": {"active": {}, "buying": {}, "selling": {}}})
+
+
+@pytest.mark.parametrize("answer", [(0, None), (502, None), (403, "<html>"), (429, None), (200, "<html>"), "timeout", "no curl"])
+def test_the_saved_renewal_token_survives_an_outage(curl, capsys, answer):
+    """The Chrome session cannot help: only the saved token brings the account back."""
     seen, routes = curl
-    client.json_write(account.auth_file(client.Settings.load()), {"access_token": "OLD", "expires_at": 1, "refresh_token": "R1"})
-    routes[("POST", account.AUTH)] = timeout if answer == "timeout" else answer
-    assert run_cli(capsys, "counters")[0] != 0
-    client.json_write(client.Settings.load().state / "http.json", {})
-    assert run_cli(capsys, "counters")[0] == 3 and grants(seen) == ["R1"]
-
-
-@pytest.mark.parametrize("stop", [6, 7, 35, "no curl", "cooldown", "not installed"])
-def test_a_refresh_token_that_never_left_is_kept(curl, capsys, monkeypatch, stop):
     path = account.auth_file(client.Settings.load())
     client.json_write(path, {"access_token": "OLD", "expires_at": 1, "refresh_token": "R1"})
-    before = client.json_read(path)
+    before = path.read_bytes()
 
-    def run(*_args, **_kw):
-        assert "refresh_token" not in client.json_read(path)  # already struck: a kill from here on cannot bring it back
-        if stop == "no curl":
+    def fail(request):
+        assert path.read_bytes() == before  # a kill while curl runs finds the token too
+        if answer == "timeout":
+            timeout(request)
+        if answer == "no curl":
             raise FileNotFoundError("curl")
-        return subprocess.CompletedProcess([], stop, b"\n000", b"")
-    monkeypatch.setattr(account.subprocess, "run", run)
-    if stop == "cooldown":
-        client.json_write(client.Settings.load().state / "http.json", {"cooldown_until": time.time() + 60, "exit_code": 5})
-    if stop == "not installed":
-        monkeypatch.setattr(installed, "INSTALLS", Path("/nonexistent"))
-    assert run_cli(capsys, "counters")[0] != 0 and client.json_read(path) == before
+        return answer
+    routes[("POST", account.AUTH)] = fail
+    assert run_cli(capsys, "counters")[0] != 0 and path.read_bytes() == before
+    client.json_write(client.Settings.load().state / "http.json", {})
+    routes[("POST", account.AUTH)] = (200, GRANT)
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = COUNTERS
+    assert run_cli(capsys, "counters")[0] == 0 and grants(seen) == ["R1", "R1"] and client.json_read(path)["refresh_token"] == "R2"
+
+
+def test_a_renewal_without_a_new_token_keeps_the_old_one(curl, capsys):
+    _, routes = curl
+    path = account.auth_file(client.Settings.load())
+    client.json_write(path, {"access_token": "OLD", "expires_at": 1, "refresh_token": "R1"})
+    routes[("POST", account.AUTH)] = (200, {"access_token": "NEW"})
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = COUNTERS
+    assert run_cli(capsys, "counters")[0] == 0 and client.json_read(path)["refresh_token"] == "R1"
+
+
+@pytest.mark.parametrize("broken", ["", '{"a', "null", "[]"])
+def test_a_broken_file_of_another_profile_does_not_stop_the_default(curl, monkeypatch, tmp_path, capsys, broken):
+    _, routes = curl
+    settings = client.Settings.load()
+    client.json_write(account.auth_file(settings), {"access_token": "OLD", "expires_at": 1})
+    account.auth_file(settings, "shop").write_text(broken)
+    monkeypatch.setenv("OLX_CHROME_PROFILE", str(chrome_profile(tmp_path, [entry("EXPIRED", "CR1", -50)])))
+    routes[("POST", account.AUTH)] = (200, GRANT)
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = COUNTERS
+    code, env = run_cli(capsys, "counters")
+    assert code == 0 and "auth-shop.json" in env["data"]["warnings"][0]
 
 
 def test_logins_and_renewals_at_once_send_a_token_once(curl, monkeypatch, tmp_path):

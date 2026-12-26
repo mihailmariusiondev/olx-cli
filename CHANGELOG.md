@@ -4,7 +4,7 @@
 
 - `auth-login --profile NAME` no longer writes into the token file of the unnamed account (a first login could wipe its session). It records the account id (shown by `auth-login` and `auth-status`) and refuses another account with `wrong_account`, exit 3. It needs a Chrome session that has not expired.
 - A named profile whose session ended exits 3 and names the `auth-login` to run; it silently became the account Chrome was signed in to.
-- No renewal token is sent twice: not after a lost or refused answer, not by commands or logins at the same time, not by two profiles. It is kept only when curl never connected, so a lost answer now means a new session from Chrome.
+- A renewal token of Chrome's tab is taken once over all profiles, also by commands and logins at the same time. A profile's saved token still survives a failed renewal, and a broken `auth-NAME.json` of another profile is skipped with a warning.
 - A PNG cut inside its header in `--photo-1` is a usage error, exit 2, no longer a traceback.
 - `invoices` and `notifications` refuse `--offset` and `--cursor` (exit 2, use `--limit`): they ignored it and answered the first rows again.
 - `search --details` keeps the price and currency of the search page when the detail page shows the ad's own currency: `--currency RON` gave EUR rows, and prices outside `--price-min`/`--price-max`.
