@@ -1,13 +1,11 @@
 """Own-account commands: chat inbox, own ads and ad edits.
 
 The bearer token comes from the user's Chrome profile Local Storage files (`auth-login`). Every write
-previews unless --confirm. Requests go through curl over HTTP/2 because
-the token reaches curl on stdin, never argv.
+previews unless --confirm. Requests go through curl for its HTTP/2; the token reaches it on stdin, never argv.
 """
 import fcntl
 import hashlib
 import json
-import os
 import re
 import struct
 import subprocess
@@ -213,7 +211,7 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None, wr
 def check(status, body, what):
     if not 200 <= status < 300:
         detail = json.dumps(body, ensure_ascii=False)[:300] if body else ""
-        raise upstream("rejected" if status >= 400 and status not in (403, 408, 429) else "unexpected_status", f"OLX refused {what} (HTTP {status}) {detail}".strip())
+        raise upstream("rejected" if status >= 400 and status not in (403, 408) else "unexpected_status", f"OLX refused {what} (HTTP {status}) {detail}".strip())
     return body
 
 

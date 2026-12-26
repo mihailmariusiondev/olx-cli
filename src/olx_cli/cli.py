@@ -2,7 +2,6 @@
 import argparse
 import csv
 import difflib
-import re
 import json
 import math
 import os
@@ -463,7 +462,7 @@ def main(argv=None):
         args = parser().parse_args(argv)
         if args.format and args.command not in EXPORT_COMMANDS:
             raise usage("This command does not export rows.")
-        if args.json and getattr(args, "format", None):
+        if args.json and args.format:
             raise usage("Choose either --json or --format.")
         client = Client(Settings.load(getattr(args, "max_age", None)),
                         getattr(args, "fresh", False) or args.command == "snapshot"
@@ -515,7 +514,7 @@ def main(argv=None):
             for row in data["checks"]:
                 print(f'{row["command"]:<12} {row["status"]:<6} {row["reason"]}')
         return status
-    fmt = getattr(args, "format", None)
+    fmt = args.format
     if fmt:
         export(data["items"] if data else [], fmt, sys.stdout)  # an unknown seller has no data
         if args.command in ("search", "snapshot", "detail"):

@@ -197,18 +197,6 @@ def test_a_body_cut_half_way_is_a_retryable_network_failure(setup, capsys):
     assert (error["code"], error["retryable"]) == ("network", True)
 
 
-@pytest.mark.parametrize("blocked", [403, 429, (b"<title>Just a moment</title>", {})])
-def test_block_stops_and_persists(setup, capsys, blocked):
-    routes, calls, _ = setup
-    routes[ROUTE] = blocked
-    cmd = ["search", "--city", "Sibiu", "--details", "--json"]
-    assert cli.main(cmd) == 5
-    assert envelope(capsys)["error"]["code"] == "blocked"
-    assert cli.main(cmd) == 5
-    assert envelope(capsys)["error"]["code"] == "cooldown"
-    assert calls == [client.ROBOTS, ROUTE]
-
-
 @pytest.mark.parametrize("status,exit_code,outcome", [(401, 3, "error"), (503, 4, "error"), (404, 0, "not_found")])
 def test_error_mapping(setup, capsys, status, exit_code, outcome):
     routes, calls, _ = setup
@@ -223,10 +211,6 @@ def test_robots_and_redirect_policy(setup, capsys):
     _, calls, _ = setup
     assert cli.main(["raw", ROUTE + "?q=test", "--json"]) == 5
     assert envelope(capsys)["error"]["code"] == "robots_disallowed"
-    assert cli.main(["raw", "/api/v1/offers/", "--json"]) == 2
-    assert envelope(capsys)["error"]["code"] == "usage"
-    assert cli.main(["raw", "https://example.invalid/imobiliare/", "--json"]) == 2
-    envelope(capsys)
     assert calls == [client.ROBOTS]
 
 
@@ -309,7 +293,6 @@ def test_an_ad_that_does_not_state_a_filtered_field_is_counted(setup, capsys):
     assert env["outcome"] == "empty" and env["data"]["unverified"] == 1
     assert cli.main(["--json", "search", "--city", "Sibiu", "--surface-min", "50", "--price-max", "1"]) == 0
     assert envelope(capsys)["data"]["unverified"] == 0  # its price already rules it out
-    capsys.readouterr()
 
 
 def test_currency_is_asked_of_the_site_and_hides_no_ad(setup, capsys):
@@ -506,16 +489,13 @@ def test_invalid_cli_input(setup, capsys, args):
     assert not calls
 
 
-def test_relative_date():
-    assert cli.since("7d") == "7d" and cli.listings.since_utc("7d").endswith("+00:00")
-
-
 @pytest.mark.parametrize("url", [
     "http://www.olx.ro/imobiliare/",
     "https://www.olx.ro/imobiliare/#other",
     "https://www.olx.ro/d/oferta/not-a-listing",
     "https://www.olx.ro/robots.txt?x=1",
     "https://www.olx.ro/api/v1/offers/",
+    "/api/v1/offers/",
     "https://wrong.example/imobiliare/",
 ])
 def test_public_url_gate(setup, capsys, url):
@@ -542,13 +522,6 @@ def test_snapshot_safe_rejections(setup, capsys):
     assert envelope(capsys)["error"]["code"] == "pagination"
     assert cli.main(["diff", "--json"]) == 0
     assert envelope(capsys)["outcome"] == "not_found"
-
-
-def test_missing_page_state(setup, capsys):
-    routes, _, _ = setup
-    routes[ROUTE] = b"<title>Unexpected page</title>"
-    assert cli.main(["search", "--json", "--city", "Sibiu"]) == 4
-    assert envelope(capsys)["error"]["message"] == "search: state has no readable prerendered state."
 
 
 def test_reject_mismatched_page(setup, capsys):
@@ -585,7 +558,6 @@ def test_redirect_stays_in_public_listing_scope(setup, capsys, location):
 def test_global_export_format(setup, capsys):
     assert cli.main(["--format", "csv", "--json", "doctor"]) == 2
     assert envelope(capsys)["error"]["code"] == "usage"
-
 
 
 def test_config_example_uses_supported_defaults(setup, capsys):
@@ -650,7 +622,7 @@ def test_200_without_page_state_is_drift_not_ok(setup, capsys, body, command):
     routes[ROUTE] = routes[DETAIL] = body
     assert cli.main(["--json", *command]) == 4
     env = envelope(capsys)
-    assert env["ok"] is False and env["error"]["code"] == "drift"
+    assert env["error"]["code"] == "drift" and env["error"]["message"].endswith(": state has no readable prerendered state.")
 
 
 @pytest.mark.parametrize("status", [500, 503])

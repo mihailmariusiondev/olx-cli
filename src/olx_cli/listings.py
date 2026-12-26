@@ -185,7 +185,7 @@ def detail(client, url):
         return None, None
     state, build = decode(page, "detail", client)
     ad, categories = state["ad"]["ad"], state["categories"]["list"]
-    if object_or_empty(object_or_empty(ad).get("category")).get("type") != "real_estate":
+    if ad["category"]["type"] != "real_estate":
         raise usage("The URL must point to an OLX real estate listing.")
     return normalize(ad, categories, page, detailed=True), build
 
@@ -285,7 +285,7 @@ def county_city(client, query):
     page = client.get(replace(query, city="").url(1))
     ads = decode(page, "search", client)[0]["listing"]["listing"]["ads"] if page else []
     for ad in ads:
-        where = object_or_empty(object_or_empty(ad).get("location"))
+        where = ad["location"]
         if label(where.get("cityName")) == query.city and label(where.get("regionName")) == query.county and where.get("cityId"):
             return where.get("cityNormalizedName") or f"{query.city}_{where['cityId']}"
     raise usage(f"OLX resolves '{query.city}' to another county and the {query.county} page shows no listing there: "
@@ -339,11 +339,9 @@ def search(client, query, limit, cursor, with_details, progress, sort=None, post
         if client.snapshot_page_limit is not None and listing["totalPages"] > client.snapshot_page_limit:
             raise upstream("selftest_scope", "The selftest location no longer fits in one page.")
         progress["pages"] += 1
-        location = section.get("friendlyLinks") or {}
-        select = location.get("data") or {}
-        names = (location.get("metadata") or {}).get("names") or {}
-        region = (names.get("location") or {}).get("region") or {}
-        region_slug = slug(region.get("normalized_name")).removesuffix("-judet")
+        select = section["friendlyLinks"]["data"]
+        region = section["friendlyLinks"]["metadata"]["names"]["location"]["region"]
+        region_slug = slug(region["normalized_name"]).removesuffix("-judet")
         if (query.city and not select.get("city_id")) or (query.county and query.county != region_slug):
             raise usage("OLX did not resolve this location. Use the city slug or slug_ID from OLX.")
         identity = (select.get("region_id"), select.get("city_id"))
@@ -364,7 +362,7 @@ def search(client, query, limit, cursor, with_details, progress, sort=None, post
         capped |= listing["visibleElements"] > listing["totalElements"]
         ads = listing["ads"]
         # Seed IDs skipped by a cursor on this page so repeated promoted cards stay deduplicated.
-        seen.update(a.get("id") for a in ads[:index] if isinstance(a, dict))
+        seen.update(a["id"] for a in ads[:index])
         for offset, ad in enumerate(ads[index:], start=index):
             row = normalize(ad, categories, page)
             if row["id"] in seen:
