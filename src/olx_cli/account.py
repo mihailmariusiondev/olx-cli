@@ -13,6 +13,7 @@ import struct
 import subprocess
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -41,13 +42,31 @@ def auth_file(settings, profile=None):
     return settings.data / (f"auth-{profile}.json" if profile else "auth.json")
 
 
+@contextmanager
+def auth_lock(client):
+    """One renewal or login at a time over every profile: they can hold the same Chrome token, and a token sent twice gets its whole family revoked."""
+    client.settings.data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(client.settings.data / "auth.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def auth_from_chrome(client):
-    """Take the user's Chrome tab's session from the profile's files (see from_chrome for the shared-family risk)."""
+    """Take the user's Chrome tab's session from the profile's files (see from_chrome for the shared-family risk).
+    A named profile keeps the id of its first account and takes no other: Chrome's files do not say whose session it is, so OLX is asked."""
     path = auth_file(client.settings, client.profile)
-    fresh = from_chrome(client, json_read(path) or {})
-    if not fresh:
-        raise Failure(3, "auth_required", "The user's Chrome profile holds no newer OLX session.", "Open olx.ro once in the user's Chrome, signed in, then retry.")
-    json_write(path, fresh)
+    with auth_lock(client):
+        saved = json_read(path) or {}
+        fresh = from_chrome(client, path, saved)
+        if not fresh:
+            raise Failure(3, "auth_required", "The user's Chrome profile holds no newer OLX session.", "Open olx.ro once in the user's Chrome, signed in, then retry.")
+        if client.profile:
+            status, body = call(client, "GET", f"{ORIGIN}/api/v1/users/me/", {**REST, "Authorization": "Bearer " + fresh["access_token"]}, bearer=False)
+            fresh["account"] = check(status, body, "the profile")["data"]["id"]
+            if saved.get("account", fresh["account"]) != fresh["account"]:
+                raise Failure(3, "wrong_account", f"Chrome is signed in to OLX account {fresh['account']}; profile {client.profile!r} is account {saved['account']}. Nothing was saved.",
+                              f"Sign in to account {saved['account']} at olx.ro in the user's Chrome, then retry.")
+        json_write(path, fresh)
     return auth_status(client)
 
 
@@ -55,7 +74,8 @@ def auth_status(client):
     saved = json_read(auth_file(client.settings, client.profile)) or {}
     left = int(saved.get("expires_at", 0) - time.time())
     return {"logged_in": left > 0, "seconds_left": max(left, 0), "renews_itself": bool(saved.get("refresh_token")),
-            "saved_utc": saved.get("saved_utc"), "file": str(auth_file(client.settings, client.profile))}
+            "saved_utc": saved.get("saved_utc"), "file": str(auth_file(client.settings, client.profile)),
+            **({"account": saved["account"]} if "account" in saved else {})}
 
 
 def token(client):
@@ -64,9 +84,7 @@ def token(client):
     saved = json_read(path) or {}
     if saved.get("expires_at", 0) > time.time() + 30:
         return saved["access_token"]
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with open(path.with_suffix(".lock"), "w") as lock:  # two commands renewing at once would replay the same refresh token and get the family revoked
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with auth_lock(client):
         return renew(client, path)
 
 
@@ -93,42 +111,44 @@ def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()[:16]
 
 
-def from_chrome(client, saved):
-    """The saved session is gone: take the user's Chrome tab's own (OLX_CHROME_PROFILE). A refresh token of the tab is used at most once here (its hash is kept):
-    shared-family risk, the tab keeps its copy, and if the tab or this CLI rotates the token first the other copy is replayed, which makes Auth0 revoke the whole family."""
+def from_chrome(client, path, saved):
+    """The saved session is gone: take the user's Chrome tab's own (OLX_CHROME_PROFILE). A refresh token of the tab goes to one profile, once (its hash is kept
+    in that profile's file and looked up in all of them). Shared-family risk: the tab keeps its copy, and if the tab or this CLI rotates the token first the other
+    copy is replayed, which makes Auth0 revoke the whole family."""
     entry = chrome_entry(client.settings.chrome_profile)
-    used = saved.get("used_chrome_tokens", [])
-    if not entry or (entry["refresh_token"] and digest(entry["refresh_token"]) in used):
+    refresh = entry and entry["refresh_token"]
+    if not entry or refresh and any(digest(refresh) in json_read(file).get("used_chrome_tokens", []) for file in path.parent.glob("auth*.json")):
         return None
-    out = {"used_chrome_tokens": used[-19:] + ([digest(entry["refresh_token"])] if entry["refresh_token"] else [])}
+    mine = {**saved, "used_chrome_tokens": saved.get("used_chrome_tokens", [])[-19:] + ([digest(refresh)] if refresh else [])}
     if entry["expires_at"] > time.time() + 60:
-        return {**out, "access_token": entry["access_token"], "expires_at": entry["expires_at"], "saved_utc": utc(),
-                **({"refresh_token": entry["refresh_token"]} if entry["refresh_token"] else {})}
-    if not entry["refresh_token"]:
+        return {**mine, **entry, "saved_utc": utc()}
+    if not refresh or client.profile:  # a named profile asks whose session it is first, and an expired one cannot tell
         return None
-    with client.gate():  # a running cool-down raises here: nothing leaves and the token stays unused
-        pass
-    json_write(auth_file(client.settings), {**saved, **out})  # before it leaves: with no answer the next run would replay it
-    return exchange(client, entry["refresh_token"], out)
+    return exchange(client, path, mine, refresh)
 
 
-def exchange(client, refresh_token, keep):
-    """One refresh-token grant; the reply carries the next refresh token (rotation: the old one is dead). None when OLX refuses it."""
-    status, body = call(client, "POST", AUTH, None, {"grant_type": "refresh_token", "client_id": CLIENT_ID, "refresh_token": refresh_token}, bearer=False)
+def exchange(client, path, spent, refresh_token):
+    """One refresh-token grant; None when OLX refuses it. Rotation: a token is good for one use and the reply carries the next one. So `spent`, the session
+    without this token, is saved as it leaves: whatever happens next, no run finds it to send it again. The file goes back only if nothing left."""
+    before = json_read(path) or {}
+    status, body = call(client, "POST", AUTH, None, {"grant_type": "refresh_token", "client_id": CLIENT_ID, "refresh_token": refresh_token}, bearer=False,
+                        leaving=lambda left: json_write(path, spent if left else before))
     if status != 200 or not body or "access_token" not in body:
         return None
-    return {**keep, "access_token": body["access_token"], "expires_at": time.time() + body.get("expires_in", 1200),
-            "refresh_token": body.get("refresh_token", refresh_token), "saved_utc": utc()}
+    return {**spent, "access_token": body["access_token"], "expires_at": time.time() + body.get("expires_in", 1200),
+            "refresh_token": body.get("refresh_token"), "saved_utc": utc()}
 
 
 def renew(client, path):
     saved = json_read(path) or {}
     if saved.get("expires_at", 0) > time.time() + 30:  # another command renewed it while this one waited
         return saved["access_token"]
-    keep = {"used_chrome_tokens": saved.get("used_chrome_tokens", [])}
-    # rotation: the reply carries the next refresh token and the old one is dead, so it is saved before anything else
-    fresh = exchange(client, saved["refresh_token"], keep) if saved.get("refresh_token") else None
-    fresh = fresh or from_chrome(client, saved)
+    refresh = saved.pop("refresh_token", None)
+    fresh = exchange(client, path, saved, refresh) if refresh else None
+    if not fresh and client.profile:  # Chrome may be signed in to another account, and a write would go out from it
+        raise Failure(3, "auth_required", f"The session of profile {client.profile!r} ended.",
+                      f"Sign in to that account at olx.ro in the user's Chrome, then run olx auth-login --profile {client.profile}.")
+    fresh = fresh or from_chrome(client, path, saved)
     if not fresh:
         raise Failure(3, "auth_required", "No valid OLX session token, and the user's Chrome holds no newer one.",
                       "Open olx.ro once in the user's Chrome, signed in, then retry.")
@@ -140,9 +160,10 @@ def quote(text):
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r") + '"'
 
 
-def call(client, method, url, headers=None, body=None, bearer=True, raw=None, write=None):
+def call(client, method, url, headers=None, body=None, bearer=True, raw=None, write=None, leaving=None):
     """One paced request. Returns (status, parsed JSON or None). 401 -> exit 3, 403/429 -> cooldown and exit 5.
-    `write` is (what, where to read it back) of a write, kept in client.wrote once it leaves."""
+    `write` is (what, where to read it back) of a write, kept in client.wrote once it leaves.
+    `leaving(True)` runs just before the request leaves, `leaving(False)` when it turns out that nothing left."""
     head = {"User-Agent": AGENT, "Accept": "application/json", **(headers or {})}
     if bearer:
         head["Authorization"] = "Bearer " + token(client)
@@ -158,16 +179,22 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None, wr
     with client.gate() as state:
         client.pause(state, max(client.interval, 2))
         before, client.wrote = client.wrote, write or client.wrote
+        if leaving:
+            leaving(True)
         try:
             done = subprocess.run(["curl", "-K", "-"], input=config.encode(), capture_output=True, timeout=90)
         except FileNotFoundError:
             client.wrote = before  # nothing left
+            if leaving:
+                leaving(False)
             raise Failure(1, "local_error", "curl is not installed.", "Install curl and run the command again.") from None
         except (OSError, subprocess.TimeoutExpired):
             raise Failure(4, "network", "OLX request failed.", "Check connectivity and that curl is installed.", True) from None
         finally:
             client.stamp(state)
         client.requests += 1
+        if leaving and done.returncode in (5, 6, 7, 35):  # curl: no proxy, host, connection or TLS session, so no request
+            leaving(False)
         text, _, code = done.stdout.rpartition(b"\n")
         status = int(code or 0)
         if status == 429 or status == 403 and not text.lstrip().startswith(b'{"error"'):  # Auth0 answers its JSON errors with 403

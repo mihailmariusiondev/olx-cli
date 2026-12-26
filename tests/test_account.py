@@ -4,7 +4,9 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -44,6 +46,8 @@ def curl(tmp_path, monkeypatch):
     routes = {}
 
     class Done:
+        returncode = 0
+
         def __init__(self, status, body):
             text = body if isinstance(body, str) else json.dumps(body) if body is not None else ""
             self.stdout = text.encode() + b"\n" + str(status).encode()
@@ -365,6 +369,117 @@ def test_profiles_use_separate_token_files(curl, capsys):
     assert run_cli(capsys, "counters", "--profile", "shop")[0] == 0
     assert seen[-1]["headers"]["Authorization"] == "Bearer SHOP"
     assert run_cli(capsys, "counters", "--profile", "../x")[0] == 2
+
+
+ME_URL = ("GET", f"{client.ORIGIN}/api/v1/users/me/")
+GRANT = {"access_token": "NEW", "refresh_token": "R2", "expires_in": 1200}
+
+
+def grants(seen):
+    """The refresh tokens that left, in order."""
+    return [s["body"]["refresh_token"] for s in seen if s["url"] == account.AUTH]
+
+
+def test_a_named_login_leaves_the_default_token_file_alone(curl, monkeypatch, tmp_path, capsys):
+    seen, routes, _ = curl
+    default = account.auth_file(client.Settings.load())
+    before = default.read_bytes()
+    routes[("POST", account.AUTH)] = (0, None)
+    monkeypatch.setenv("OLX_CHROME_PROFILE", str(chrome_profile(tmp_path, [entry("EXPIRED", "CR1", -50)])))
+    code = run_cli(capsys, "auth-login", "--profile", "shop")[0]
+    assert default.read_bytes() == before
+    assert code == 3 and seen == []  # nothing says whose session an expired one is
+    monkeypatch.setenv("OLX_CHROME_PROFILE", str(chrome_profile(tmp_path / "2", [entry("SHOP", "CR1", 900)])))
+    routes[ME_URL] = (200, {"data": {"id": 7}})
+    code, env = run_cli(capsys, "auth-login", "--profile", "shop")
+    assert code == 0 and env["data"]["account"] == 7 and default.read_bytes() == before
+    assert run_cli(capsys, "auth-status")[1]["data"].keys() == {"logged_in", "seconds_left", "renews_itself", "saved_utc", "file"}
+
+
+def test_a_chrome_token_goes_to_one_profile_only(curl, monkeypatch, tmp_path, capsys):
+    seen, routes, _ = curl
+    client.json_write(account.auth_file(client.Settings.load()), {"access_token": "OLD", "expires_at": 1})
+    monkeypatch.setenv("OLX_CHROME_PROFILE", str(chrome_profile(tmp_path, [entry("EXPIRED", "CR1", -50)])))
+    routes[("POST", account.AUTH)] = (0, None)
+    assert run_cli(capsys, "counters")[0] == 4 and grants(seen) == ["CR1"]
+    run_cli(capsys, "auth-login", "--profile", "shop")
+    assert grants(seen) == ["CR1"]
+    monkeypatch.setenv("OLX_CHROME_PROFILE", str(chrome_profile(tmp_path / "2", [entry("SHOP", "CR2", 900)])))
+    routes[ME_URL] = (200, {"data": {"id": 7}})
+    assert run_cli(capsys, "auth-login", "--profile", "shop")[0] == 0
+    assert run_cli(capsys, "counters")[0] == 3 and run_cli(capsys, "auth-login")[0] == 3  # CR2 is the shop's: the default would send it too
+
+
+def test_a_named_profile_never_becomes_another_account(curl, monkeypatch, tmp_path, capsys):
+    seen, routes, _ = curl
+    monkeypatch.setenv("OLX_CHROME_PROFILE", str(chrome_profile(tmp_path, [entry("SOMEONE-ELSE", "CR1", 900)])))
+    path = account.auth_file(client.Settings.load(), "shop")
+    client.json_write(path, {"access_token": "OLD", "expires_at": 1, "account": 7})
+    before = path.read_bytes()
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = (200, {"data": {"active": {}, "buying": {}, "selling": {}}})
+    code, env = run_cli(capsys, "counters", "--profile", "shop")
+    assert (code, seen) == (3, []) and "olx auth-login --profile shop" in env["error"]["next_step"]
+    routes[ME_URL] = (200, {"data": {"id": 8}})
+    code, env = run_cli(capsys, "auth-login", "--profile", "shop")
+    assert (code, env["error"]["code"]) == (3, "wrong_account") and "account 8" in env["error"]["message"] and "account 7" in env["error"]["next_step"]
+    assert seen[-1]["headers"]["Authorization"] == "Bearer SOMEONE-ELSE" and path.read_bytes() == before
+    routes[ME_URL] = (200, {"data": {"id": 7}})
+    assert run_cli(capsys, "auth-login", "--profile", "shop")[0] == 0
+    client.json_write(path, {**client.json_read(path), "expires_at": 1})
+    routes[("POST", account.AUTH)] = (200, GRANT)
+    assert run_cli(capsys, "counters", "--profile", "shop")[0] == 0 and client.json_read(path)["account"] == 7  # a renewal keeps it
+
+
+@pytest.mark.parametrize("answer", [(0, None), (502, None), (403, {"error": "invalid_grant"}), (429, None), (200, "<html>"), "timeout"])
+def test_a_refresh_token_that_left_is_never_sent_again(curl, capsys, answer):
+    seen, routes, _ = curl
+    client.json_write(account.auth_file(client.Settings.load()), {"access_token": "OLD", "expires_at": 1, "refresh_token": "R1"})
+    routes[("POST", account.AUTH)] = timeout if answer == "timeout" else answer
+    assert run_cli(capsys, "counters")[0] != 0
+    client.json_write(client.Settings.load().state / "http.json", {})
+    assert run_cli(capsys, "counters")[0] == 3 and grants(seen) == ["R1"]
+
+
+@pytest.mark.parametrize("stop", [6, 7, 35, "no curl", "cooldown", "not installed"])
+def test_a_refresh_token_that_never_left_is_kept(curl, capsys, monkeypatch, stop):
+    path = account.auth_file(client.Settings.load())
+    client.json_write(path, {"access_token": "OLD", "expires_at": 1, "refresh_token": "R1"})
+    before = client.json_read(path)
+
+    def run(*_args, **_kw):
+        assert "refresh_token" not in client.json_read(path)  # already struck: a kill from here on cannot bring it back
+        if stop == "no curl":
+            raise FileNotFoundError("curl")
+        return subprocess.CompletedProcess([], stop, b"\n000", b"")
+    monkeypatch.setattr(account.subprocess, "run", run)
+    if stop == "cooldown":
+        client.json_write(client.Settings.load().state / "http.json", {"cooldown_until": time.time() + 60, "exit_code": 5})
+    if stop == "not installed":
+        monkeypatch.setattr(installed, "INSTALLS", Path("/nonexistent"))
+    assert run_cli(capsys, "counters")[0] != 0 and client.json_read(path) == before
+
+
+def test_logins_and_renewals_at_once_send_a_token_once(curl, monkeypatch, tmp_path):
+    seen, routes, _ = curl
+    monkeypatch.setenv("OLX_CHROME_PROFILE", str(chrome_profile(tmp_path, [entry("EXPIRED", "CR1", -50)])))
+    settings = client.Settings.load()
+    client.json_write(account.auth_file(settings), {"access_token": "OLD", "expires_at": 1})
+    routes[("POST", account.AUTH)] = (200, GRANT)
+
+    def start(work, profile):
+        one = client.Client(settings)
+        one.profile = profile
+        try:
+            work(one)
+        except client.Failure as exc:
+            assert exc.exit_code == 3
+    with ThreadPoolExecutor() as pool:
+        with client.Client(settings).gate():  # hold every request until all of them have read the files
+            jobs = [pool.submit(start, *job) for job in ((account.token, None), (account.auth_from_chrome, None), (account.auth_from_chrome, "shop")) * 2]
+            threading.Event().wait(0.3)
+        for job in jobs:
+            job.result()
+    assert grants(seen) == ["CR1"]
 
 
 def test_mark_read_and_ad_action_preview_then_send(curl, capsys):

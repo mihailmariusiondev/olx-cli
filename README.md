@@ -97,6 +97,12 @@ newest write left the log the commands exit 3: open olx.ro once in the user's Ch
 `${XDG_DATA_HOME:-~/.local/share}/olx-cli/auth.json` (mode 0600); `--profile NAME`
 or `OLX_PROFILE` keeps a named profile in `auth-NAME.json`.
 
+A saved renewal token is removed from its file just before it is sent, so none is ever sent twice: if the answer is lost
+the session is gone and comes from Chrome again. It is kept when curl never connected. Only `auth-login --profile NAME`
+fills a named profile, from a Chrome session that has not expired: it asks OLX whose session that is, records the
+account id at the first login and refuses any other account later. The unnamed profile follows whichever account Chrome
+is signed in to.
+
 `reply`, `mark-read`, `edit-ad` and `ad-action` print the exact request and send
 nothing unless you pass `--confirm`; `--dry-run` forces the preview. `edit-ad` reads
 the edit form first (three read requests) so the preview is the complete request the
