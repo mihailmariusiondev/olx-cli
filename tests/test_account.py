@@ -541,6 +541,14 @@ def test_a_renewal_that_fails_before_the_ad_action_sent_nothing(curl, capsys):
     assert (code, env["error"]["write_happened"]) == (4, False) and [r["url"] for r in seen] == [account.AUTH]
 
 
+def test_a_png_cut_inside_its_header_is_a_usage_error(curl, tmp_path, capsys):
+    edit_routes(curl[1])
+    photo = png(tmp_path)
+    photo.write_bytes(photo.read_bytes()[:20])
+    code, env = run_cli(capsys, "edit-ad", "900", "--photo-1", str(photo))
+    assert (code, env["error"]["code"]) == (2, "usage") and "JPEG or PNG" in env["error"]["message"]
+
+
 def test_image_size_reads_jpeg_and_png(tmp_path):
     jpg = tmp_path / "a.jpg"
     jpg.write_bytes(b"\xff\xd8" + b"\xff\xe0\x00\x04\x00\x00" + b"\xff\xc0\x00\x11\x08\x02\x58\x03\x20" + b"\x00" * 12)

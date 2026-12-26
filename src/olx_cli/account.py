@@ -335,7 +335,7 @@ def ad(client, ad_id):
 def image_size(path):
     """(width, height) of a JPEG or PNG; the CLI reads headers only. shortcut: no WebP/HEIC, convert first."""
     head = Path(path).read_bytes()
-    if head[:8] == b"\x89PNG\r\n\x1a\n":
+    if head[:8] == b"\x89PNG\r\n\x1a\n" and len(head) >= 24:
         return struct.unpack(">II", head[16:24])
     if head[:2] == b"\xff\xd8":
         i = 2
