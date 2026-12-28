@@ -7,7 +7,6 @@ Skill: `skill/SKILL.md`
 |------|---------|
 | Test | `uv sync --locked --python 3.12 && uv run --locked pytest` |
 | Test one | `uv run --locked pytest tests/test_cli.py -k <name>` |
-| README command table | `uv run --locked python scripts/command-inventory.py` (`--check` is what CI runs) |
 | Build | `uv build` |
 
 ## Runtime

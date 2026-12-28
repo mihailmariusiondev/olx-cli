@@ -164,8 +164,6 @@ page. `raw` accepts the supported public read routes on OLX.ro.
 
 Run `olx COMMAND --help` for flag descriptions.
 
-<!-- cli-help:start -->
-
 ```text
 usage: olx [-h] [--json] [--format {jsonl,csv}]
        {search,detail,snapshot,diff,history,raw,seller,doctor,drift,selftest,auth-login,auth-status,chats,chat,reply,counters,mark-read,ad-action,my-ads,my-ad,stats,edit-ad,profile,contact-details,wallet,packages,notification-settings,connected-apps,invoice-data,gdpr-requests,seller-type,tax-status,kyc,saved-searches,favorites,payments,invoices,orders,notifications,ratings}
@@ -440,17 +438,13 @@ usage: olx ratings [-h] [--json] [--profile PROFILE] [--fields A,B] [--limit LIM
        OFFSET] [--tab {counters,pending,given,received}]
 ```
 
-<!-- cli-help:end -->
-
 ## Development
 
 ```sh
 uv sync --locked
 uv run --locked pytest
-uv run --locked python scripts/command-inventory.py --check
 ```
 
-Update the command reference with `uv run --locked python scripts/command-inventory.py`.
 The tests disable sockets. `olx selftest --live` performs paced public reads
 and uses a temporary history database.
 
