@@ -1,12 +1,14 @@
 """Own-account commands: chat inbox, own ads and ad edits.
 
-The bearer token comes from the user's Chrome profile Local Storage files (`auth-login`). Every write
+The bearer token comes from the user's Chrome profile files (`auth-login`) and is renewed over plain HTTP. Every write
 previews unless --confirm. Requests go through curl for its HTTP/2; the token reaches it on stdin, never argv.
 """
+import base64
 import fcntl
 import hashlib
 import json
 import re
+import secrets
 import struct
 import subprocess
 import time
@@ -14,6 +16,9 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+from cli_session import chrome_cookies
 
 from .client import AGENT, ORIGIN, Failure, json_read, json_write, upstream, usage, utc
 
@@ -31,6 +36,9 @@ AD_FIELDS = ("id title status statusCause price currency priceType validTo activ
 
 AUTH = "https://auth.olx.ro/oauth/token"
 CLIENT_ID = "dw3D30a6jvixBTU9DbLG5zMEaXvsLBoO"  # the site's public single-page-app client id, sent by every page
+AUTHORIZE = "https://auth.olx.ro/authorize"
+REDIRECT = ORIGIN + "/d/callback/"
+SIGN_IN = ("auth0", "auth0_compat")  # the cookies of auth.olx.ro that say who is signed in
 
 
 def auth_file(settings, profile=None):
@@ -55,12 +63,19 @@ def auth_from_chrome(client):
     path = auth_file(client.settings, client.profile)
     with auth_lock(client):
         saved = json_read(path) or {}
+        cookies = chrome_sign_in(client)
         fresh = from_chrome(client, path, saved)
+        by_cookie = not fresh
+        if by_cookie:
+            # from_chrome may have marked a token on disk; no account here, so the check below names another one
+            fresh = signed_in(client, {k: v for k, v in (json_read(path) or saved).items() if k != "account"}, [cookies])
         if not fresh:
             raise Failure(3, "auth_required", "The user's Chrome profile holds no newer OLX session.", "Open olx.ro once in the user's Chrome, signed in, then retry.")
+        fresh.pop("stopped", None)
+        fresh["sign_in"] = cookies  # empty too: an older one may be another account's
         if client.profile:
-            status, body = call(client, "GET", f"{ORIGIN}/api/v1/users/me/", {**REST, "Authorization": "Bearer " + fresh["access_token"]}, bearer=False)
-            fresh["account"] = check(status, body, "the profile")["data"]["id"]
+            if not by_cookie:  # signed_in already asked
+                fresh["account"] = whoami(client, fresh["access_token"])
             if saved.get("account", fresh["account"]) != fresh["account"]:
                 raise Failure(3, "wrong_account", f"Chrome is signed in to OLX account {fresh['account']}; profile {client.profile!r} is account {saved['account']}. Nothing was saved.",
                               f"Sign in to account {saved['account']} at olx.ro in the user's Chrome, then retry.")
@@ -73,6 +88,7 @@ def auth_status(client):
     left = int(saved.get("expires_at", 0) - time.time())
     return {"logged_in": left > 0, "seconds_left": max(left, 0), "renews_itself": bool(saved.get("refresh_token")),
             "saved_utc": saved.get("saved_utc"), "file": str(auth_file(client.settings, client.profile)),
+            **({"signs_in_again": True} if saved.get("sign_in") else {}), **({"stopped": True} if "stopped" in saved else {}),
             **({"account": saved["account"]} if "account" in saved else {})}
 
 
@@ -137,29 +153,101 @@ def from_chrome(client, path, saved):
     return exchange(client, entry["refresh_token"], out)
 
 
-def exchange(client, refresh_token, keep):
-    """One refresh-token grant; the reply carries the next refresh token (rotation: the old one is dead). None when OLX refuses it."""
-    status, body = call(client, "POST", AUTH, None, {"grant_type": "refresh_token", "client_id": CLIENT_ID, "refresh_token": refresh_token}, bearer=False)
+def grant(client, fields):
+    """One token grant: the new pair, or None when OLX refuses it."""
+    status, body = call(client, "POST", AUTH, None, {"client_id": CLIENT_ID, **fields}, bearer=False)
     if status != 200 or not body or "access_token" not in body:
         return None
-    return {**keep, "access_token": body["access_token"], "expires_at": time.time() + body.get("expires_in", 1200),
-            "refresh_token": body.get("refresh_token", refresh_token), "saved_utc": utc()}
+    return {"access_token": body["access_token"], "expires_at": time.time() + body.get("expires_in", 1200),
+            **({"refresh_token": body["refresh_token"]} if body.get("refresh_token") else {}), "saved_utc": utc()}
+
+
+def exchange(client, refresh_token, keep):
+    """The refresh-token grant; the reply carries the next refresh token (rotation: the old one is dead), which lives no longer than the first."""
+    fresh = grant(client, {"grant_type": "refresh_token", "refresh_token": refresh_token})
+    return fresh and {**keep, "refresh_token": refresh_token, **fresh}
+
+
+def chrome_sign_in(client):
+    """The sign-in cookies in the user's Chrome profile files; {} when nobody is signed in there. Nothing is written there."""
+    found = {c["name"]: c["value"] for c in chrome_cookies(str(client.settings.chrome_profile), "auth.olx.ro") if c["name"] in SIGN_IN}
+    return found if "auth0" in found else {}
+
+
+def whoami(client, access_token):
+    status, body = call(client, "GET", f"{ORIGIN}/api/v1/users/me/", {**REST, "Authorization": "Bearer " + access_token}, bearer=False)
+    return check(status, body, "the profile")["data"]["id"]
+
+
+def authorize(client, cookies):
+    """A new session out of a sign-in that still lives, with no page and no password: /authorize with prompt=none answers
+    with a redirect that carries a code, exchanged as the site does it (PKCE). None when OLX wants more than the cookie."""
+    verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(24)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    query = urlencode({"client_id": CLIENT_ID, "scope": "openid profile email offline_access", "redirect_uri": REDIRECT, "response_type": "code",
+                       "response_mode": "query", "prompt": "none", "state": state, "code_challenge": challenge, "code_challenge_method": "S256"})
+    try:
+        _, to = call(client, "GET", f"{AUTHORIZE}?{query}", {"Accept": "text/html", "Cookie": "; ".join(f"{k}={v}" for k, v in cookies.items())}, bearer=False)
+    except Failure as exc:
+        if exc.code != "shape_changed":  # a page where a redirect was due: a challenge or a form
+            raise
+        return None
+    back = parse_qs(urlsplit(to).query) if isinstance(to, str) and to.startswith(REDIRECT) else {}
+    if back.get("state") != [state] or "code" not in back:
+        return None
+    return grant(client, {"grant_type": "authorization_code", "code": back["code"][0], "code_verifier": verifier, "redirect_uri": REDIRECT})
+
+
+def signed_in(client, saved, candidates):
+    """The first sign-in among `candidates` that OLX still accepts, as a saved session; a named profile takes its own account only."""
+    tried = []
+    for cookies in candidates:
+        if not cookies or cookies in tried:
+            continue
+        tried.append(cookies)
+        fresh = authorize(client, cookies)
+        if not fresh:
+            continue
+        if client.profile:
+            fresh["account"] = whoami(client, fresh["access_token"])
+            if saved.get("account", fresh["account"]) != fresh["account"]:
+                continue
+        return {**saved, **fresh, "sign_in": cookies}
+    return None
 
 
 def renew(client, path):
     saved = json_read(path) or {}
     if saved.get("expires_at", 0) > time.time() + 30:  # another command renewed it while this one waited
         return saved["access_token"]
-    # rotation: the reply carries the next refresh token and the old one is dead, so it is saved before anything else.
-    # Until then the file keeps the old one: after a cut or a lost answer the next run tries it again.
-    fresh = exchange(client, saved["refresh_token"], saved) if saved.get("refresh_token") else None
-    if not fresh and client.profile:  # Chrome may be signed in to another account, and a write would go out from it
-        raise Failure(3, "auth_required", f"The session of profile {client.profile!r} ended.",
-                      f"Sign in to that account at olx.ro in the user's Chrome, then run olx auth-login --profile {client.profile}.")
-    fresh = fresh or from_chrome(client, path, saved)
+    cookies = {} if client.profile else chrome_sign_in(client)  # a named profile has only the sign-in its `auth-login` saved
+    seen = digest(cookies.get("auth0", ""))
+    fresh = None
+    if saved.get("stopped") != seen:  # after a refusal or a challenge nothing is sent again until the sign-in in Chrome changes, or `auth-login`
+        try:
+            # rotation: the reply carries the next refresh token and the old one is dead, so it is saved before anything else.
+            # Until then the file keeps the old one: after a cut or a lost answer the next run tries it again.
+            if saved.get("refresh_token"):
+                fresh = exchange(client, saved["refresh_token"], saved)
+            # a refresh token dies for good some time after the sign-in, rotated or not: the sign-in itself outlives it
+            fresh = fresh or signed_in(client, saved, [saved.get("sign_in"), cookies])
+        except Failure as exc:
+            if exc.code == "auth_required" or exc.code == "blocked" and "403" in str(exc):
+                json_write(path, {**saved, "stopped": seen})
+            raise
+    if not fresh and not client.profile:  # Chrome may be signed in to another account, and a write would go out from it
+        fresh = from_chrome(client, path, saved)
+        if fresh:
+            fresh["sign_in"] = cookies  # the saved one may be another account's
     if not fresh:
+        if saved.get("refresh_token") or saved.get("sign_in") or cookies:  # something was tried
+            json_write(path, {**(json_read(path) or saved), "stopped": seen})
+        if client.profile:
+            raise Failure(3, "auth_required", f"The session of profile {client.profile!r} ended.",
+                          f"Sign in to that account at olx.ro in the user's Chrome, then run olx auth-login --profile {client.profile}.")
         raise Failure(3, "auth_required", "No valid OLX session token, and the user's Chrome holds no newer one.",
                       "Open olx.ro once in the user's Chrome, signed in, then retry.")
+    fresh.pop("stopped", None)
     json_write(path, fresh)
     return fresh["access_token"]
 
@@ -182,7 +270,7 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None, wr
         config += f"data-raw = {quote(json.dumps(body, ensure_ascii=False))}\n"
     if raw is not None:
         config += f"data-binary = {quote('@' + str(raw))}\n"
-    config += 'write-out = "\\n%{http_code}"\n'
+    config += 'write-out = "\\n%{http_code} %{redirect_url}"\n'
     with client.gate() as state:
         client.pause(state, max(client.interval, 2))
         before, client.wrote = client.wrote, write or client.wrote
@@ -196,7 +284,8 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None, wr
         finally:
             client.stamp(state)
         client.requests += 1
-        text, _, code = done.stdout.rpartition(b"\n")
+        text, _, last = done.stdout.rpartition(b"\n")
+        code, _, to = last.partition(b" ")
         status = int(code or 0)
         if status == 429 or status == 403 and not text.lstrip().startswith(b'{"error"'):  # Auth0 answers its JSON errors with 403
             client.stamp(state, cooldown_until=time.time() + (3600 if status == 429 else 21600), exit_code=5)
@@ -205,6 +294,8 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None, wr
         raise Failure(3, "auth_required", "OLX rejected the session token.", "Open olx.ro once in the user's Chrome, signed in, then retry.")
     if status == 0 or status >= 500:
         raise upstream("upstream", f"OLX returned HTTP {status or 'no response'}.")
+    if to and url.startswith(AUTHORIZE):  # its answer is the address it sends to
+        return status, to.decode()
     try:
         return status, json.loads(text) if text.strip() else None
     except ValueError:

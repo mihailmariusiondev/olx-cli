@@ -21,7 +21,7 @@ olx snapshot --county Cluj
 ```
 
 Own account (chat inbox, own ads, edits): the CLI copies the session by itself from the user's Chrome profile files (`OLX_CHROME_PROFILE`; or `olx auth-login`) and
-renews its 20-minute token over HTTP; `auth-status` says
+renews it over HTTP (and signs in again with Chrome's sign-in cookie when OLX ends the renewal token, about a day in); `auth-status` says
 whether it does. Password login needs a browser, so never promise a
 browserless first login. Exit 3 means log in again. `counters`, `chats`, `chat`,
 `my-ads`, `my-ad` and `stats` (per-day views and conversations) read, and so do `profile`, `contact-details`, `wallet`, `packages`, `favorites`, `saved-searches`, `notifications`, `payments`, `invoices`, `orders --side purchases|sales`, `ratings --tab ...`, `notification-settings`, `kyc`, `tax-status` (lists take `--limit`, `--offset`; `docs/COVERAGE.md` maps every site page). `seller SLUG` reads a seller's public ad page. `reply`, `mark-read`, `edit-ad` and `ad-action` only print

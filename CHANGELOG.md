@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- `auth-login --profile NAME` no longer writes into the token file of the unnamed account (a first login could wipe its session). It records the account id (shown by `auth-login` and `auth-status`) and refuses another account with `wrong_account`, exit 3. It needs a Chrome session that has not expired.
+- A session no longer ends when its renewal token reaches its maximum life: the CLI signs in again over plain HTTP (`/authorize` with `prompt=none`) with the sign-in cookie that `auth-login` and the renewals read from the user's Chrome profile files. A named profile uses the one its own `auth-login` saved, and `auth-login` also works from the cookie alone. After a refusal or a challenge nothing more is sent until the sign-in changes or `auth-login` runs.
+- `auth-login --profile NAME` no longer writes into the token file of the unnamed account (a first login could wipe its session). It records the account id (shown by `auth-login` and `auth-status`) and refuses another account with `wrong_account`, exit 3. It needs a Chrome session that has not expired, or Chrome's sign-in cookie.
 - A named profile whose session ended exits 3 and names the `auth-login` to run; it silently became the account Chrome was signed in to.
 - A renewal token of Chrome's tab is taken once over all profiles, also by commands and logins at the same time. A profile's saved token still survives a failed renewal, and a broken `auth-NAME.json` of another profile is skipped with a warning.
 - A PNG cut inside its header in `--photo-1` is a usage error, exit 2, no longer a traceback.

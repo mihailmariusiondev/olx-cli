@@ -10,7 +10,7 @@ Skill: `skill/SKILL.md`
 | Build | `uv build` |
 
 ## Runtime
-- `uv`, Python >=3.11; dependencies `Protego` (robots.txt) and `cli-session` (only its installed-copy check: live requests are refused outside a mise install); the account session is read from the user's Chrome profile Local Storage log on disk (`OLX_CHROME_PROFILE`), never over a debugging port. Account commands need `curl` with HTTP/2.
+- `uv`, Python >=3.11; dependencies `Protego` (robots.txt) and `cli-session` (its installed-copy check: live requests are refused outside a mise install; and its reader of Chrome's cookies); the account session is read from the user's Chrome profile Local Storage log and cookie store on disk (`OLX_CHROME_PROFILE`), never over a debugging port. Account commands need `curl` with HTTP/2.
 
 ## Gotchas
 - Tests are offline on synthetic responses.

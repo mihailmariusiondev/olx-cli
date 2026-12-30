@@ -97,11 +97,17 @@ newest write left the log the commands exit 3: open olx.ro once in the user's Ch
 `${XDG_DATA_HOME:-~/.local/share}/olx-cli/auth.json` (mode 0600); `--profile NAME`
 or `OLX_PROFILE` keeps a named profile in `auth-NAME.json`.
 
+OLX ends a renewal token about a day after the sign-in, however often it was rotated (Auth0's maximum lifetime). The CLI
+then signs in again over plain HTTP: `/authorize` with `prompt=none` and the sign-in cookie of `auth.olx.ro`, which
+`auth-login` and the renewals read from the same Chrome profile files (saved as `sign_in` in the token file; nothing is
+written to Chrome). A named profile uses the cookie its own `auth-login` saved. Signing out of that account in a browser
+ends the cookie too. After a refusal or a challenge nothing more is sent until the sign-in changes or `auth-login` runs.
+
 A saved renewal token stays in its file until OLX answers with the next one, so after an outage or a killed command
 the next command tries it again. A tab token is recorded as used before it is sent or saved: no profile takes it from
 Chrome a second time, even if the answer was lost. Only `auth-login --profile NAME` fills a named profile, from a
-Chrome session that has not expired: it asks OLX whose session that is, records the account id at the first login and
-refuses any other account later. The unnamed profile follows whichever account Chrome is signed in to.
+Chrome session that has not expired or from Chrome's sign-in cookie: it asks OLX whose session that is, records the
+account id at the first login and refuses any other account later. The unnamed profile follows whichever account Chrome is signed in to.
 
 `reply`, `mark-read`, `edit-ad` and `ad-action` print the exact request and send
 nothing unless you pass `--confirm`; `--dry-run` forces the preview. `edit-ad` reads

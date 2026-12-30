@@ -40,6 +40,7 @@ def curl(tmp_path, monkeypatch):
     for suffix in ("CONFIG", "CACHE", "STATE", "DATA"):
         monkeypatch.setenv(f"XDG_{suffix}_HOME", str(tmp_path / suffix.lower()))
     monkeypatch.setattr(account.time, "sleep", lambda seconds: None)
+    monkeypatch.setenv("OLX_CHROME_PROFILE", str(tmp_path / "no-chrome"))  # never the real one
     settings = client.Settings.load()
     client.json_write(account.auth_file(settings), {"access_token": "SECRET-TOKEN", "expires_at": time.time() + 600})
     seen = []
@@ -47,8 +48,9 @@ def curl(tmp_path, monkeypatch):
 
     class Done:
         def __init__(self, status, body):
-            text = body if isinstance(body, str) else json.dumps(body) if body is not None else ""
-            self.stdout = text.encode() + b"\n" + str(status).encode()
+            to = body.get("redirect", "") if isinstance(body, dict) else ""
+            text = body if isinstance(body, str) else "Found." if to else json.dumps(body) if body is not None else ""
+            self.stdout = text.encode() + b"\n" + f"{status} {to}".encode()
 
     def run(argv, input, capture_output, timeout):
         assert argv == ["curl", "-K", "-"]  # secrets travel on stdin only
@@ -421,7 +423,7 @@ def test_a_named_profile_never_becomes_another_account(curl, monkeypatch, tmp_pa
 COUNTERS = (200, {"data": {"active": {}, "buying": {}, "selling": {}}})
 
 
-@pytest.mark.parametrize("answer", [(0, None), (502, None), (403, "<html>"), (429, None), (200, "<html>"), "timeout", "no curl"])
+@pytest.mark.parametrize("answer", [(0, None), (502, None), (429, None), (200, "<html>"), "timeout", "no curl"])
 def test_the_saved_renewal_token_survives_an_outage(curl, capsys, answer):
     """The Chrome session cannot help: only the saved token brings the account back."""
     seen, routes = curl
@@ -442,6 +444,122 @@ def test_the_saved_renewal_token_survives_an_outage(curl, capsys, answer):
     routes[("POST", account.AUTH)] = (200, GRANT)
     routes[("GET", f"{account.CHAT}/api/conversations/counters")] = COUNTERS
     assert run_cli(capsys, "counters")[0] == 0 and grants(seen) == ["R1", "R1"] and client.json_read(path)["refresh_token"] == "R2"
+
+
+def sign_in(monkeypatch, value="SESSION"):
+    """The sign-in cookie of the user's Chrome (`value` None: signed out)."""
+    cookies = [{"name": "auth0", "value": value}, {"name": "did", "value": "D"}] if value else []
+    monkeypatch.setattr(account, "chrome_cookies", lambda profile, domain: cookies)
+
+
+def silent(routes, outcome="code=C1"):
+    """/authorize answers with a redirect that carries the state it was sent."""
+    routes[("GET", account.AUTHORIZE)] = lambda r: (302, {"redirect": f"{account.REDIRECT}?{outcome}&state=" + re.search(r"state=([^&]+)", r["url"])[1]})
+
+
+def refused_then_granted(routes):
+    routes[("POST", account.AUTH)] = lambda r: (403, {"error": "invalid_grant"}) if r["body"]["grant_type"] == "refresh_token" else (200, GRANT)
+
+
+def test_a_refresh_token_that_died_is_replaced_from_the_sign_in_without_a_browser(curl, monkeypatch, capsys):
+    seen, routes = curl
+    sign_in(monkeypatch)
+    path = account.auth_file(client.Settings.load())
+    client.json_write(path, {"access_token": "OLD", "expires_at": 1, "refresh_token": "DEAD"})
+    refused_then_granted(routes)
+    silent(routes)
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = COUNTERS
+    code, env = run_cli(capsys, "counters")
+    assert code == 0 and "SESSION" not in json.dumps(env)
+    ask, swap = seen[1], seen[2]["body"]
+    assert ask["headers"]["Cookie"] == "auth0=SESSION" and "prompt=none" in ask["url"] and (swap["grant_type"], swap["code"]) == ("authorization_code", "C1")
+    saved = client.json_read(path)
+    assert (saved["access_token"], saved["refresh_token"], saved["sign_in"]) == ("NEW", "R2", {"auth0": "SESSION"})
+    sign_in(monkeypatch, None)  # Chrome signs out: the saved sign-in still serves
+    client.json_write(path, {**saved, "expires_at": 1})
+    assert run_cli(capsys, "counters")[0] == 0 and run_cli(capsys, "auth-status")[1]["data"]["signs_in_again"]
+
+
+@pytest.mark.parametrize("answer", ["login_required", (403, "<html>"), (200, "<html>")])
+def test_a_refusal_or_a_challenge_is_tried_once_until_the_sign_in_changes(curl, monkeypatch, capsys, answer):
+    seen, routes = curl
+    sign_in(monkeypatch)
+    path = account.auth_file(client.Settings.load())
+    client.json_write(path, {"access_token": "OLD", "expires_at": 1, "refresh_token": "DEAD"})
+    refused_then_granted(routes)
+    if answer == "login_required":
+        silent(routes, "error=login_required")
+    else:
+        routes[("GET", account.AUTHORIZE)] = answer
+    assert run_cli(capsys, "counters")[0] in (3, 5) and len(seen) == 2
+    assert client.json_read(path)["refresh_token"] == "DEAD"
+    client.json_write(client.Settings.load().state / "http.json", {})
+    code, env = run_cli(capsys, "counters")
+    assert (code, env["error"]["code"], len(seen)) == (3, "auth_required", 2)  # nothing more is sent
+    sign_in(monkeypatch, "SIGNED-IN-AGAIN")
+    silent(routes)
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = COUNTERS
+    assert run_cli(capsys, "counters")[0] == 0 and "stopped" not in client.json_read(path)
+
+
+def test_an_outage_at_the_sign_in_stops_nothing(curl, monkeypatch, capsys):
+    seen, routes = curl
+    sign_in(monkeypatch)
+    path = account.auth_file(client.Settings.load())
+    client.json_write(path, {"access_token": "OLD", "expires_at": 1, "refresh_token": "DEAD"})
+    refused_then_granted(routes)
+    routes[("GET", account.AUTHORIZE)] = (502, None)
+    assert run_cli(capsys, "counters")[0] == 4 and "stopped" not in client.json_read(path)
+    silent(routes)
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = COUNTERS
+    assert run_cli(capsys, "counters")[0] == 0
+
+
+def test_a_named_profile_keeps_its_own_sign_in(curl, monkeypatch, capsys):
+    seen, routes = curl
+    refused_then_granted(routes)
+    silent(routes)
+    routes[ME_URL] = (200, {"data": {"id": 7}})
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = COUNTERS
+    sign_in(monkeypatch)
+    code, env = run_cli(capsys, "auth-login", "--profile", "shop")  # nothing in Local Storage: the sign-in alone is enough
+    assert code == 0 and env["data"]["account"] == 7
+    path = account.auth_file(client.Settings.load(), "shop")
+    client.json_write(path, {**client.json_read(path), "expires_at": 1})
+    sign_in(monkeypatch, "ANOTHER-ACCOUNT")
+    before = len(seen)
+    assert run_cli(capsys, "counters", "--profile", "shop")[0] == 0
+    assert seen[before + 1]["headers"]["Cookie"] == "auth0=SESSION"
+    client.json_write(path, {**client.json_read(path), "expires_at": 1, "account": 8})
+    assert run_cli(capsys, "counters", "--profile", "shop")[0] == 3  # its cookie answers another account: nothing is saved as this one
+    before = path.read_bytes()
+    code, env = run_cli(capsys, "auth-login", "--profile", "shop")
+    assert (code, env["error"]["code"]) == (3, "wrong_account") and path.read_bytes() == before
+
+
+def test_a_taken_chrome_session_drops_the_sign_in_saved_for_another(curl, monkeypatch, tmp_path, capsys):
+    """Chrome's cookies read empty: account A's saved cookie must not stay with account B's session."""
+    seen, routes = curl
+    sign_in(monkeypatch, None)
+    monkeypatch.setenv("OLX_CHROME_PROFILE", str(chrome_profile(tmp_path, [entry("B", "BR", 900)])))
+    path = account.auth_file(client.Settings.load())
+    old = {"access_token": "A", "expires_at": 1, "sign_in": {"auth0": "COOKIE-A"}}
+    client.json_write(path, old)
+    assert run_cli(capsys, "auth-login")[0] == 0 and not client.json_read(path)["sign_in"]
+    client.json_write(path, old)
+    silent(routes, "error=login_required")  # A's cookie is refused, so the renewal takes the tab's session
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = COUNTERS
+    assert run_cli(capsys, "counters")[0] == 0 and not client.json_read(path)["sign_in"]
+
+
+def test_a_login_that_signs_in_by_cookie_keeps_the_used_tab_token(curl, monkeypatch, tmp_path, capsys):
+    seen, routes = curl
+    sign_in(monkeypatch)
+    monkeypatch.setenv("OLX_CHROME_PROFILE", str(chrome_profile(tmp_path, [entry("EXPIRED", "CR1", -50)])))
+    refused_then_granted(routes)
+    silent(routes)
+    assert run_cli(capsys, "auth-login")[0] == 0 and run_cli(capsys, "auth-login")[0] == 0
+    assert [s["body"].get("refresh_token") for s in seen if s["url"] == account.AUTH].count("CR1") == 1
 
 
 def test_a_renewal_without_a_new_token_keeps_the_old_one(curl, capsys):
