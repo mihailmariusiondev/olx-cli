@@ -153,10 +153,17 @@ def from_chrome(client, path, saved):
     return exchange(client, entry["refresh_token"], out)
 
 
+def refuse(client, asked, status, said):
+    """Keeps OLX's own words of a refused renewal, for the error message and the token file: how long a session lives is known only from them."""
+    words = " ".join(str(said[k]) for k in ("error", "error_description") if said.get(k))
+    client.refused = [*getattr(client, "refused", []), f"{utc()} {asked}: {status} {words}".strip()[:300]]
+
+
 def grant(client, fields):
     """One token grant: the new pair, or None when OLX refuses it."""
     status, body = call(client, "POST", AUTH, None, {"client_id": CLIENT_ID, **fields}, bearer=False)
     if status != 200 or not body or "access_token" not in body:
+        refuse(client, fields["grant_type"], f"HTTP {status}", body if isinstance(body, dict) else {})
         return None
     return {"access_token": body["access_token"], "expires_at": time.time() + body.get("expires_in", 1200),
             **({"refresh_token": body["refresh_token"]} if body.get("refresh_token") else {}), "saved_utc": utc()}
@@ -191,9 +198,11 @@ def authorize(client, cookies):
     except Failure as exc:
         if exc.code != "shape_changed":  # a page where a redirect was due: a challenge or a form
             raise
+        refuse(client, "sign-in cookie", str(exc), {})
         return None
     back = parse_qs(urlsplit(to).query) if isinstance(to, str) and to.startswith(REDIRECT) else {}
     if back.get("state") != [state] or "code" not in back:
+        refuse(client, "sign-in cookie", "no code", {k: v[0] for k, v in back.items()})
         return None
     return grant(client, {"grant_type": "authorization_code", "code": back["code"][0], "code_verifier": verifier, "redirect_uri": REDIRECT})
 
@@ -233,21 +242,25 @@ def renew(client, path):
             fresh = fresh or signed_in(client, saved, [saved.get("sign_in"), cookies])
         except Failure as exc:
             if exc.code == "auth_required" or exc.code == "blocked" and "403" in str(exc):
-                json_write(path, {**saved, "stopped": seen})
+                json_write(path, {**saved, "stopped": seen, "refused": [*getattr(client, "refused", []), f"{utc()} {exc}"]})
             raise
     if not fresh and not client.profile:  # Chrome may be signed in to another account, and a write would go out from it
         fresh = from_chrome(client, path, saved)
         if fresh:
             fresh["sign_in"] = cookies  # the saved one may be another account's
+    refused = getattr(client, "refused", None) or saved.get("refused")
     if not fresh:
         if saved.get("refresh_token") or saved.get("sign_in") or cookies:  # something was tried
-            json_write(path, {**(json_read(path) or saved), "stopped": seen})
+            json_write(path, {**(json_read(path) or saved), "stopped": seen, **({"refused": refused} if refused else {})})
+        said = f" OLX said: {'; '.join(refused)}." if refused else ""
         if client.profile:
-            raise Failure(3, "auth_required", f"The session of profile {client.profile!r} ended.",
+            raise Failure(3, "auth_required", f"The session of profile {client.profile!r} ended.{said}",
                           f"Sign in to that account at olx.ro in the user's Chrome, then run olx auth-login --profile {client.profile}.")
-        raise Failure(3, "auth_required", "No valid OLX session token, and the user's Chrome holds no newer one.",
+        raise Failure(3, "auth_required", f"No valid OLX session token, and the user's Chrome holds no newer one.{said}",
                       "Open olx.ro once in the user's Chrome, signed in, then retry.")
     fresh.pop("stopped", None)
+    if refused:
+        fresh["refused"] = refused
     json_write(path, fresh)
     return fresh["access_token"]
 

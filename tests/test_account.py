@@ -458,7 +458,7 @@ def silent(routes, outcome="code=C1"):
 
 
 def refused_then_granted(routes):
-    routes[("POST", account.AUTH)] = lambda r: (403, {"error": "invalid_grant"}) if r["body"]["grant_type"] == "refresh_token" else (200, GRANT)
+    routes[("POST", account.AUTH)] = lambda r: (403, {"error": "invalid_grant", "error_description": "Unknown or invalid refresh token."}) if r["body"]["grant_type"] == "refresh_token" else (200, GRANT)
 
 
 def test_a_refresh_token_that_died_is_replaced_from_the_sign_in_without_a_browser(curl, monkeypatch, capsys):
@@ -475,6 +475,7 @@ def test_a_refresh_token_that_died_is_replaced_from_the_sign_in_without_a_browse
     assert ask["headers"]["Cookie"] == "auth0=SESSION" and "prompt=none" in ask["url"] and (swap["grant_type"], swap["code"]) == ("authorization_code", "C1")
     saved = client.json_read(path)
     assert (saved["access_token"], saved["refresh_token"], saved["sign_in"]) == ("NEW", "R2", {"auth0": "SESSION"})
+    assert len(saved["refused"]) == 1 and saved["refused"][0].endswith("refresh_token: HTTP 403 invalid_grant Unknown or invalid refresh token.")
     sign_in(monkeypatch, None)  # Chrome signs out: the saved sign-in still serves
     client.json_write(path, {**saved, "expires_at": 1})
     assert run_cli(capsys, "counters")[0] == 0 and run_cli(capsys, "auth-status")[1]["data"]["signs_in_again"]
@@ -496,6 +497,8 @@ def test_a_refusal_or_a_challenge_is_tried_once_until_the_sign_in_changes(curl, 
     client.json_write(client.Settings.load().state / "http.json", {})
     code, env = run_cli(capsys, "counters")
     assert (code, env["error"]["code"], len(seen)) == (3, "auth_required", 2)  # nothing more is sent
+    assert "HTTP 403 invalid_grant" in env["error"]["message"] and "DEAD" not in env["error"]["message"]
+    assert answer != "login_required" or "sign-in cookie: no code login_required" in env["error"]["message"]
     sign_in(monkeypatch, "SIGNED-IN-AGAIN")
     silent(routes)
     routes[("GET", f"{account.CHAT}/api/conversations/counters")] = COUNTERS
