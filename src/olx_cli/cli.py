@@ -104,12 +104,23 @@ def since(text):
     return text
 
 
+HELP_NOTES = r"""Using it:
+- `--json doctor` first. Public reads need no credentials. A town name several places share needs --county; use the listing url of a search for `detail`.
+- A truncated answer carries next_cursor: pass it to --cursor. --dry-run prints the estimate. --details only when those fields are needed. `selftest` is offline, --live checks the site. `snapshot` records in local SQLite and only sends GETs; `diff` and `history` are offline.
+- Own account: the session is copied from the user's Chrome profile files (OLX_CHROME_PROFILE, or auth-login) and renewed over HTTP; auth-status says whether it holds. Exit 3: log in again.
+- Account reads take --limit / --offset; docs/COVERAGE.md maps every site page. `seller SLUG` reads a seller's public page.
+- Search: `--json search --county Cluj --deal rent --kind apartments --price-max 500 --limit 5` (the flags of the storia, publi24 and imobiliare CLIs; --transaction, --property, --estate, --category, --max-price, --amount, --all-pages are aliases; --fields id,price trims rows).
+- Read ok, outcome, exit_code and next_step, not the message text. A wrong flag exits 2 with the corrected command.
+- In a pipe use `set -o pipefail`; never `| head -c` the JSON: use jq or --limit."""
+
+
 def parser():
     p = Parser(prog="olx", description="Read public OLX.ro real estate pages.", formatter_class=argparse.RawDescriptionHelpFormatter,
                epilog="Exit codes: " + "; ".join(f"{k} {v}" for k, v in EXIT_CODES.items()) + ". "
                "Writes (reply, mark-read, ad-action, edit-ad, notification-settings --set) only preview: add --confirm after the account holder approved "
                "that exact preview. One request at a time; on exit 5 wait for the cooldown, never loop; on exit 6 run the read next_step names before "
-               "anything is sent again. A run stops after 20 requests (200 with --all) and returns next_cursor. The first sign-in needs a browser.")
+               "anything is sent again. A run stops after 20 requests (200 with --all) and returns next_cursor. The first sign-in needs a browser."
+               "\n" + HELP_NOTES)
     p.add_argument("--json", action="store_true", help="emit one JSON envelope; omit --json when exporting CSV or JSON Lines")
     p.add_argument("--format", choices=("jsonl", "csv"), help=FORMAT_HELP +
                    " (search, detail, snapshot, diff or history only; defaults to the JSON envelope)")
