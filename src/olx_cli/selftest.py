@@ -1,10 +1,10 @@
 """Run the task commands against public pages or the packaged fixtures."""
-from dataclasses import replace
 import json
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .client import Client, Failure, ORIGIN, ROBOTS, utc
+from .client import ORIGIN, ROBOTS, Client, Failure, utc
 from .schema import resource
 
 

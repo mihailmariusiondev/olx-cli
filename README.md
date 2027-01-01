@@ -101,7 +101,7 @@ OLX ends a renewal token about a day after the sign-in, however often it was rot
 then signs in again over plain HTTP: `/authorize` with `prompt=none` and the sign-in cookie of `auth.olx.ro`, which
 `auth-login` and the renewals read from the same Chrome profile files (saved as `sign_in` in the token file; nothing is
 written to Chrome). A named profile uses the cookie its own `auth-login` saved. Signing out of that account in a browser
-ends the cookie too. After a refusal or a challenge nothing more is sent until the sign-in changes or `auth-login` runs.
+ends the cookie too. After a refusal nothing more is sent until the sign-in changes or `auth-login` runs; a challenge or a block only starts the cooldown, and the first command after it tries again.
 
 A saved renewal token stays in its file until OLX answers with the next one, so after an outage or a killed command
 the next command tries it again. A tab token is recorded as used before it is sent or saved: no profile takes it from

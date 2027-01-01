@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A challenge (captcha) while the session renews no longer leaves the account stopped until somebody signs in again: it is said (exit 5), the cooldown holds, and the first command after it tries again. A challenge page with any status counts as one.
+- cli-session 0.2.0: every request is also added to the account's shared count (`~/.config/cli-session/caps.json` can set a cap); a count that cannot be read stops the command with nothing sent.
+- What was only in the agent skill is in `olx --help`.
 - A refused renewal keeps what OLX answered (time, HTTP status, its error code and words) in the token file and says it in the error message.
 - A session no longer ends when its renewal token reaches its maximum life: the CLI signs in again over plain HTTP (`/authorize` with `prompt=none`) with the sign-in cookie that `auth-login` and the renewals read from the user's Chrome profile files. A named profile uses the one its own `auth-login` saved, and `auth-login` also works from the cookie alone. After a refusal or a challenge nothing more is sent until the sign-in changes or `auth-login` runs.
 - `auth-login --profile NAME` no longer writes into the token file of the unnamed account (a first login could wipe its session). It records the account id (shown by `auth-login` and `auth-status`) and refuses another account with `wrong_account`, exit 3. It needs a Chrome session that has not expired, or Chrome's sign-in cookie.

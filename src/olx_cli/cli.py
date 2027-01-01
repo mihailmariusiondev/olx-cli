@@ -15,7 +15,7 @@ from cli_session.cli import hint
 from protego import Protego
 
 from . import account, history, listings, selftest
-from .client import Client, Failure, ORIGIN, PRODUCT, ROBOTS, Settings, json_read, upstream, usage
+from .client import ORIGIN, PRODUCT, ROBOTS, Client, Failure, Settings, json_read, upstream, usage
 from .schema import resource, validate
 
 EXIT_CODES = {
@@ -106,7 +106,10 @@ def since(text):
 
 def parser():
     p = Parser(prog="olx", description="Read public OLX.ro real estate pages.", formatter_class=argparse.RawDescriptionHelpFormatter,
-               epilog="Exit codes: " + "; ".join(f"{k} {v}" for k, v in EXIT_CODES.items()))
+               epilog="Exit codes: " + "; ".join(f"{k} {v}" for k, v in EXIT_CODES.items()) + ". "
+               "Writes (reply, mark-read, ad-action, edit-ad, notification-settings --set) only preview: add --confirm after the account holder approved "
+               "that exact preview. One request at a time; on exit 5 wait for the cooldown, never loop; on exit 6 run the read next_step names before "
+               "anything is sent again. A run stops after 20 requests (200 with --all) and returns next_cursor. The first sign-in needs a browser.")
     p.add_argument("--json", action="store_true", help="emit one JSON envelope; omit --json when exporting CSV or JSON Lines")
     p.add_argument("--format", choices=("jsonl", "csv"), help=FORMAT_HELP +
                    " (search, detail, snapshot, diff or history only; defaults to the JSON envelope)")
@@ -484,7 +487,7 @@ def main(argv=None):
         error = upstream("shape_changed", "OLX or local state contains an unexpected value.")
     except KeyboardInterrupt:
         error = Failure(1, "local_error", "Interrupted.", "Run the command again.")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- the trace goes to stderr and the envelope says it
         traceback.print_exc()
         error = Failure(1, "local_error", f"Unexpected error ({type(exc).__name__}).", "Report it with the trace on stderr.")
     if client and client.wrote and error and error.code not in ("rejected", "auth_required") and error.exit_code != 6:  # only a refusal or a sign-out proves nothing changed

@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from cli_session import chrome_cookies
 
-from .client import AGENT, ORIGIN, Failure, json_read, json_write, upstream, usage, utc
+from .client import AGENT, CHALLENGE, ORIGIN, Failure, json_read, json_write, upstream, usage, utc
 
 CHAT = "https://api.chat.olx.ro"
 GRAPHQL = "https://production-graphql.eu-sharedservices.olxcdn.com/graphql"
@@ -232,7 +232,7 @@ def renew(client, path):
     cookies = {} if client.profile else chrome_sign_in(client)  # a named profile has only the sign-in its `auth-login` saved
     seen = digest(cookies.get("auth0", ""))
     fresh = None
-    if saved.get("stopped") != seen:  # after a refusal or a challenge nothing is sent again until the sign-in in Chrome changes, or `auth-login`
+    if saved.get("stopped") != seen:  # after a refusal nothing is sent again until the sign-in in Chrome changes, or `auth-login`
         try:
             # rotation: the reply carries the next refresh token and the old one is dead, so it is saved before anything else.
             # Until then the file keeps the old one: after a cut or a lost answer the next run tries it again.
@@ -241,7 +241,7 @@ def renew(client, path):
             # a refresh token dies for good some time after the sign-in, rotated or not: the sign-in itself outlives it
             fresh = fresh or signed_in(client, saved, [saved.get("sign_in"), cookies])
         except Failure as exc:
-            if exc.code == "auth_required" or exc.code == "blocked" and "403" in str(exc):
+            if exc.code == "auth_required":  # a challenge or a block says nothing about the session: the cool-down holds, then one more try
                 json_write(path, {**saved, "stopped": seen, "refused": [*getattr(client, "refused", []), f"{utc()} {exc}"]})
             raise
     if not fresh and not client.profile:  # Chrome may be signed in to another account, and a write would go out from it
@@ -300,9 +300,12 @@ def call(client, method, url, headers=None, body=None, bearer=True, raw=None, wr
         text, _, last = done.stdout.rpartition(b"\n")
         code, _, to = last.partition(b" ")
         status = int(code or 0)
-        if status == 429 or status == 403 and not text.lstrip().startswith(b'{"error"'):  # Auth0 answers its JSON errors with 403
+        challenge = text.lstrip().startswith(b"<") and bool(CHALLENGE.search(text[:100000].decode("utf-8", "replace")))  # with any status
+        if challenge or status == 429 or status == 403 and not text.lstrip().startswith(b'{"error"'):  # Auth0 answers its JSON errors with 403
             client.stamp(state, cooldown_until=time.time() + (3600 if status == 429 else 21600), exit_code=5)
-            raise Failure(5, "blocked", f"OLX returned HTTP {status}.", "Wait for the cooldown to expire.", True)
+            raise Failure(5, "blocked", f"OLX returned HTTP {status}" + (" with a challenge." if challenge else "."),
+                          "Wait for the cooldown to expire: the next command after it tries again by itself. If OLX still asks, open olx.ro in the user's "
+                          "Chrome and solve it there.", True)
     if status == 401:
         raise Failure(3, "auth_required", "OLX rejected the session token.", "Open olx.ro once in the user's Chrome, signed in, then retry.")
     if status == 0 or status >= 500:
@@ -339,7 +342,7 @@ def write(client, method, url, headers, body, what, look):
             raise upstream("unexpected_status", f"OLX answered {what} with HTTP {status} and an error: {json.dumps(reply, ensure_ascii=False)[:300]}")
     except Failure as exc:
         if exc.code in ("network", "upstream", "shape_changed", "unexpected_status", "blocked"):  # not "cooldown": nothing was sent
-            raise unconfirmed(exc, what, look)
+            raise unconfirmed(exc, what, look) from None
         raise
     return status, reply
 

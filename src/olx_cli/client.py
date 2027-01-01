@@ -19,6 +19,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from cli_session import require_installed
+from cli_session.pacing import Count
 from protego import Protego
 
 ORIGIN = "https://www.olx.ro"
@@ -26,6 +27,8 @@ ROBOTS = ORIGIN + "/robots.txt"
 PRODUCT = "olx-cli"
 AGENT = PRODUCT + "/0.1"
 MAX_BODY = 16 * 1024 * 1024
+CHALLENGE = re.compile(r"<title[^>]*>\s*(?:just a moment|access denied|robot check|captcha)|"
+                       r"captcha-delivery\.com/captcha|id=['\"](?:challenge-form|px-captcha)['\"]", re.I)
 
 
 class Failure(Exception):
@@ -177,6 +180,7 @@ class Client:
         require_installed()  # the one step before every network request (public read and curl call): refuses outside a mise install
         if state.get("last"):
             time.sleep(max(0, state["last"] + delay - time.time()))
+        Count("olx", self.profile or "").take()  # the account's count that every program shares
 
     def stamp(self, state, **cooldown):
         state.update(last=time.time(), **cooldown)
@@ -215,11 +219,7 @@ class Client:
             finally:
                 self.stamp(state)
 
-            challenge = headers.get("cf-mitigated", "").lower() == "challenge" or bool(re.search(
-                r"<title[^>]*>\s*(?:just a moment|access denied|robot check|captcha)|"
-                r"captcha-delivery\.com/captcha|id=['\"](?:challenge-form|px-captcha)['\"]",
-                body[:100000], re.I,
-            ))
+            challenge = headers.get("cf-mitigated", "").lower() == "challenge" or bool(CHALLENGE.search(body[:100000]))
             if status in (403, 429) or challenge or status >= 500:
                 code = 5 if status in (403, 429) or challenge else 4
                 default = 3600 if status == 429 else (21600 if code == 5 else 60)

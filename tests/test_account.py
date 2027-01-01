@@ -481,8 +481,41 @@ def test_a_refresh_token_that_died_is_replaced_from_the_sign_in_without_a_browse
     assert run_cli(capsys, "counters")[0] == 0 and run_cli(capsys, "auth-status")[1]["data"]["signs_in_again"]
 
 
-@pytest.mark.parametrize("answer", ["login_required", (403, "<html>"), (200, "<html>")])
-def test_a_refusal_or_a_challenge_is_tried_once_until_the_sign_in_changes(curl, monkeypatch, capsys, answer):
+@pytest.mark.parametrize("answer", [(403, "<html><title>Just a moment...</title>"), (200, "<html><title>Just a moment...</title>")])
+@pytest.mark.parametrize("step", ["token", "authorize"])
+def test_a_captcha_stops_is_said_and_is_tried_again_after_the_cooldown(curl, monkeypatch, capsys, step, answer):
+    """A challenge says nothing about the session: it must not leave the account stopped until somebody signs in again."""
+    seen, routes = curl
+    sign_in(monkeypatch)
+    path = account.auth_file(client.Settings.load())
+    client.json_write(path, {"access_token": "OLD", "expires_at": 1, "refresh_token": "R1"})
+    if step == "token":
+        routes[("POST", account.AUTH)] = answer
+    else:
+        refused_then_granted(routes)
+        routes[("GET", account.AUTHORIZE)] = answer
+    code, env = run_cli(capsys, "counters")
+    assert (code, env["error"]["code"]) == (5, "blocked") and "challenge" in env["error"]["message"], env
+    assert "stopped" not in client.json_read(path)
+    sent = len(seen)
+    assert run_cli(capsys, "counters")[1]["error"]["code"] == "cooldown" and len(seen) == sent  # it stops
+    client.json_write(client.Settings.load().state / "http.json", {})  # the cooldown is over
+    routes[("POST", account.AUTH)] = (200, GRANT)
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = COUNTERS
+    assert run_cli(capsys, "counters")[0] == 0
+
+
+def test_every_request_is_added_to_the_shared_count(curl, capsys, tmp_path):
+    seen, routes = curl
+    routes[("GET", f"{account.CHAT}/api/conversations/counters")] = COUNTERS
+    assert run_cli(capsys, "counters")[0] == 0
+    assert len(json.loads((tmp_path / "counts/olx.json").read_text())) == len(seen) == 1
+    (tmp_path / "counts/olx.json").write_text("not json")  # what cannot be counted is not sent
+    assert run_cli(capsys, "counters")[1]["error"]["code"] == "local_error" and len(seen) == 1
+
+
+@pytest.mark.parametrize("answer", ["login_required", (200, "<html><form>password</form>")])
+def test_a_refusal_is_tried_once_until_the_sign_in_changes(curl, monkeypatch, capsys, answer):
     seen, routes = curl
     sign_in(monkeypatch)
     path = account.auth_file(client.Settings.load())
@@ -492,7 +525,7 @@ def test_a_refusal_or_a_challenge_is_tried_once_until_the_sign_in_changes(curl, 
         silent(routes, "error=login_required")
     else:
         routes[("GET", account.AUTHORIZE)] = answer
-    assert run_cli(capsys, "counters")[0] in (3, 5) and len(seen) == 2
+    assert run_cli(capsys, "counters")[0] == 3 and len(seen) == 2
     assert client.json_read(path)["refresh_token"] == "DEAD"
     client.json_write(client.Settings.load().state / "http.json", {})
     code, env = run_cli(capsys, "counters")
